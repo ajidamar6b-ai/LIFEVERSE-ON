@@ -1,2 +1,0 @@
-# LIFEVERSE-ON
-GAME 
