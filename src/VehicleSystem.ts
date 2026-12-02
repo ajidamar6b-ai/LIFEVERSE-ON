@@ -116,7 +116,7 @@ export class VehicleSystem {
     vehicle.speed = THREE.MathUtils.clamp(vehicle.speed, -4.2, 13);
     const steerAmount = THREE.MathUtils.clamp(driving.steer, -1, 1);
     if (Math.abs(vehicle.speed) > 0.12) {
-      vehicle.yaw += steerAmount * delta * 0.85 * Math.min(Math.abs(vehicle.speed) / 3, 1.6) * Math.sign(vehicle.speed);
+      vehicle.yaw += steerAmount * delta * 0.85 * Math.min(Math.abs(vehicle.speed) / 3, 1.6);
     }
     vehicle.root.rotation.y = vehicle.yaw;
     const nextX = vehicle.root.position.x + Math.sin(vehicle.yaw) * vehicle.speed * delta;
@@ -212,7 +212,6 @@ export class VehicleSystem {
           object.receiveShadow = true;
         }
       });
-      glbModel.rotation.y = Math.PI;
       model.add(glbModel);
       wheels = [];
       for (const wheelName of ['wheel_FL', 'wheel_FR', 'wheel_RL', 'wheel_RRR', 'wheel_RR']) {

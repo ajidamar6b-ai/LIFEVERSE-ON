@@ -625,7 +625,7 @@ export class GameScene {
     const driving = this.vehicles?.isDriving ?? false;
     const carYaw = this.vehicles?.playerCarYaw;
     const cameraYaw = driving && carYaw !== null && carYaw !== undefined
-      ? carYaw + this.cameraYawOffset
+      ? carYaw + Math.PI + this.cameraYawOffset
       : this.yaw;
     const distance = this.indoors ? 3.7 : driving ? 8.5 : 6.4;
     const horizontal = Math.cos(this.pitch) * distance;
