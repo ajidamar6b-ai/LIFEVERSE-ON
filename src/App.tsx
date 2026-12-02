@@ -4,7 +4,20 @@ import { getSavedLanguage, messages, saveLanguage, type Language } from './local
 
 type Screen = 'menu' | 'playing' | 'paused' | 'settings';
 
-const initialStatus: PlayerStatus = { stamina: 100, moving: false, running: false };
+const initialStatus: PlayerStatus = {
+  stamina: 100,
+  moving: false,
+  running: false,
+  inVehicle: false,
+  position: { x: 0, z: 8 },
+  prompt: null,
+  promptName: null,
+  dialogueRole: null,
+  dialogueName: null,
+  buildingName: null,
+  assetError: null,
+  assetLoading: true,
+};
 
 function App() {
   const [language, setLanguage] = useState<Language>(getSavedLanguage);
@@ -14,7 +27,14 @@ function App() {
   const [status, setStatus] = useState<PlayerStatus>(initialStatus);
   const hostRef = useRef<HTMLDivElement>(null);
   const gameRef = useRef<GameScene | null>(null);
-  const inputRef = useRef<PlayerInput>({ x: 0, z: 0, running: false, jump: false });
+  const inputRef = useRef<PlayerInput>({
+    x: 0,
+    z: 0,
+    running: false,
+    jump: false,
+    brake: false,
+    interact: false,
+  });
   const joystickRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
   const [joystickPosition, setJoystickPosition] = useState({ x: 0, y: 0 });
   const t = messages[language];
@@ -26,6 +46,11 @@ function App() {
       gameRef.current = new GameScene(hostRef.current, inputRef.current, setStatus);
     } catch (error) {
       console.error('Unable to start the LIFEVERSE 3D scene:', error);
+      setStatus({
+        ...initialStatus,
+        assetLoading: false,
+        assetError: error instanceof Error ? error.message : String(error),
+      });
     }
     return () => {
       gameRef.current?.dispose();
@@ -48,6 +73,9 @@ function App() {
         inputRef.current.x = 0;
         inputRef.current.z = 0;
         inputRef.current.running = false;
+        inputRef.current.brake = false;
+        inputRef.current.jump = false;
+        inputRef.current.interact = false;
       } else if (event.code === 'Escape' && (screen === 'paused' || screen === 'settings')) {
         setScreen(screen === 'settings' ? settingsReturnTo : 'playing');
       }
@@ -63,6 +91,12 @@ function App() {
 
   const startGame = () => {
     setStatus(initialStatus);
+    inputRef.current.x = 0;
+    inputRef.current.z = 0;
+    inputRef.current.running = false;
+    inputRef.current.jump = false;
+    inputRef.current.brake = false;
+    inputRef.current.interact = false;
     setGameStarted(true);
     setScreen('playing');
   };
@@ -91,6 +125,22 @@ function App() {
 
   const statusValue = (kind: 'health' | 'stamina' | 'hunger' | 'thirst') =>
     kind === 'stamina' ? status.stamina : kind === 'health' ? 100 : kind === 'hunger' ? 82 : 76;
+  const promptText = status.prompt ? ({
+    npc: t.promptNpc,
+    vehicle: t.promptVehicle,
+    building: t.promptBuilding,
+    exitVehicle: t.promptExitVehicle,
+    exitBuilding: t.promptExitBuilding,
+  })[status.prompt] : null;
+  const dialogueText = status.dialogueRole ? ({
+    vendor: t.npcDialogueVendor,
+    courier: t.npcDialogueCourier,
+    mechanic: t.npcDialogueMechanic,
+    student: t.npcDialogueStudent,
+    guard: t.npcDialogueGuard,
+    worker: t.npcDialogueWorker,
+  })[status.dialogueRole] : null;
+  const interact = () => { inputRef.current.interact = true; };
 
   return (
     <main className="game-shell">
@@ -100,7 +150,7 @@ function App() {
           <div className="world-wash" aria-hidden="true" />
           <header className="top-bar">
             <div className="brand-mark"><span className="brand-symbol">L</span><span>LIFEVERSE</span></div>
-            <div className="location"><span className="location-dot" /><span>{t.district}</span><span className="location-divider">/</span><span>{t.city}</span></div>
+            <div className="location"><span className="location-dot" /><span>{status.buildingName ? `${t.inside}: ${status.buildingName}` : t.district}</span><span className="location-divider">/</span><span>{t.city}</span></div>
             <button className="icon-button pause-button" onClick={() => setScreen('paused')} aria-label={t.pause} title={t.pause}>
               <span className="pause-glyph"><i /><i /></span>
             </button>
@@ -127,7 +177,13 @@ function App() {
               <span className="map-road map-road--vertical" /><span className="map-road map-road--horizontal" />
               <span className="map-block map-block--one" /><span className="map-block map-block--two" />
               <span className="map-block map-block--three" /><span className="map-block map-block--four" />
-              <span className="map-player"><i /></span>
+              <span
+                className="map-player"
+                style={{
+                  left: `${50 + Math.max(-44, Math.min(44, status.position.x / 110 * 44))}%`,
+                  top: `${50 + Math.max(-44, Math.min(44, status.position.z / 110 * 44))}%`,
+                }}
+              ><i /></span>
               <span className="map-map-label">{t.district}</span>
             </div>
           </div>
@@ -138,6 +194,22 @@ function App() {
           </div>
 
           <div className="control-hint">{t.controls}</div>
+
+          {status.assetLoading && <div className="asset-notice">{t.loadingAssets}</div>}
+          {status.assetError && <div className="asset-notice asset-notice--error"><strong>{t.assetErrorTitle}</strong><span>{status.assetError}</span></div>}
+          {promptText && (
+            <div className="interaction-prompt">
+              <span className="interaction-key">E</span>
+              <span><strong>{promptText}</strong>{status.promptName && <small>{status.promptName}</small>}</span>
+              <button onClick={interact}>{t.interact}</button>
+            </div>
+          )}
+          {dialogueText && (
+            <div className="dialogue-card">
+              <strong>{status.dialogueName}</strong>
+              <span>{dialogueText}</span>
+            </div>
+          )}
 
           <div className="mobile-controls" aria-label={t.mobileControls}>
             <div
@@ -158,12 +230,26 @@ function App() {
             </div>
             <div className="touch-actions">
               <button
-                className={`touch-button touch-run ${inputRef.current.running ? 'is-active' : ''}`}
+                className={`touch-button touch-run ${status.running ? 'is-active' : ''}`}
                 onPointerDown={(event) => { event.currentTarget.setPointerCapture(event.pointerId); inputRef.current.running = true; }}
                 onPointerUp={() => { inputRef.current.running = false; }}
                 onPointerCancel={() => { inputRef.current.running = false; }}
-              >{t.run}</button>
-              <button className="touch-button touch-jump" onPointerDown={() => { inputRef.current.jump = true; }}>{t.jump}</button>
+                onLostPointerCapture={() => { inputRef.current.running = false; }}
+              >{status.inVehicle ? t.gas : t.run}</button>
+              <button
+                className="touch-button touch-jump"
+                onPointerDown={(event) => {
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                  if (status.inVehicle) inputRef.current.brake = true;
+                  else inputRef.current.jump = true;
+                }}
+                onPointerUp={() => { inputRef.current.brake = false; inputRef.current.jump = false; }}
+                onPointerCancel={() => { inputRef.current.brake = false; inputRef.current.jump = false; }}
+                onLostPointerCapture={() => { inputRef.current.brake = false; inputRef.current.jump = false; }}
+              >{status.inVehicle ? t.brake : t.jump}</button>
+              {status.prompt && (
+                <button className="touch-button touch-interact" onClick={interact}>{t.interact}</button>
+              )}
             </div>
           </div>
         </>

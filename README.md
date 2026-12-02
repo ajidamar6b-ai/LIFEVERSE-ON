@@ -1,6 +1,6 @@
 # LIFEVERSE — City Stories
 
-A playable Phase 1 browser-game foundation: explore a procedurally built Indonesian-inspired city block as a third-person character. The 3D avatar and environment are original procedural placeholders; there are no external game assets or multiplayer services.
+A browser-based 3D city exploration game. The scene uses locally bundled Kenney CC0 3D models for the character, buildings, cars, trees, and interior furniture; see [asset credits](./public/assets/kenney/ASSET-CREDITS.md).
 
 ## Run locally
 
@@ -13,15 +13,20 @@ Open the local URL printed by Vite. Create a production build with `npm run buil
 
 ## Controls
 
-- **WASD** or arrow keys: move
-- **Shift**: run (uses stamina)
-- **Space**: jump
-- **Drag the mouse**: orbit the third-person camera
-- **Esc**: pause or return to the game
-- On touch screens: use the on-screen joystick, **Run**, and **Jump** buttons
+- **WASD** or arrow keys: move; **Shift**: run; **Space**: jump
+- **E**: interact with nearby residents, enter a parked vehicle/building, or exit
+- **WASD** while driving: steer and accelerate; **S** brakes/reverses
+- **Drag** the mouse or touch screen to look around; **Esc** pauses
+- On touch devices: use the on-screen joystick and action buttons for movement, running, jumping, interaction, and driving
 
 Choose **Bahasa Indonesia** or **English** in Settings. The selection is saved in browser local storage.
 
-## Foundation scope
+## Current game systems
 
-The current build includes a small original city scene, basic building collision, a procedural animated humanoid, third-person movement, a stamina-aware HUD, a minimap-style placeholder, pause/settings screens, and responsive touch controls. The map, character art/rig, minimap, health/needs simulation, traffic, NPCs, vehicles, and multiplayer are not yet full game systems; later phases can replace or extend these foundation pieces.
+- A larger, grid-based city with roads, crosswalks, trees, streetlights, and 32 accessible building entrances
+- Animated player and 24 residents with simple walking, work, and interaction behaviors
+- Parked and moving traffic, NPC drivers, traffic lights, and arcade-style player driving
+- A furnished shared interior scene, dynamic sky, clouds, and day/night lighting
+- Responsive HUD, position minimap, bilingual interaction prompts, and touch controls
+
+This is a playable prototype, not a finished commercial-scale simulation. Residents reuse the bundled character model, building entrances lead to a shared interior layout, driving and traffic use simple arcade movement, and there is no multiplayer, persistence, or full health/needs simulation yet.

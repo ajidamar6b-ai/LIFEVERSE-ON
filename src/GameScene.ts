@@ -1,47 +1,79 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { clone as cloneRig } from 'three/addons/utils/SkeletonUtils.js';
+import { CityEnvironment, CITY_LIMIT } from './CityEnvironment';
+import { NpcSystem } from './NpcSystem';
+import type { BuildingDoor, GameAssets, PlayerInput, PlayerStatus, PromptKind } from './gameTypes';
+import { VehicleSystem } from './VehicleSystem';
 
-export interface PlayerInput {
-  x: number;
-  z: number;
-  running: boolean;
-  jump: boolean;
-}
+export type { PlayerInput, PlayerStatus } from './gameTypes';
 
-export interface PlayerStatus {
-  stamina: number;
-  moving: boolean;
-  running: boolean;
-}
-
-const CITY_LIMIT = 48;
-const PLAYER_RADIUS = 0.42;
+const ASSET_PATHS = {
+  character: '/assets/kenney/character-a.glb',
+  buildingA: '/assets/kenney/building-a.glb',
+  buildingC: '/assets/kenney/building-c.glb',
+  palmTree: '/assets/kenney/tree-palm.glb',
+  oakTree: '/assets/kenney/tree-oak.glb',
+  sedan: '/assets/kenney/sedan.glb',
+  taxi: '/assets/kenney/taxi.glb',
+  chair: '/assets/kenney/chair.glb',
+  sofa: '/assets/kenney/loungeSofa.glb',
+} as const;
 
 export class GameScene {
   private readonly scene = new THREE.Scene();
-  private readonly camera = new THREE.PerspectiveCamera(60, 1, 0.1, 180);
+  private readonly camera = new THREE.PerspectiveCamera(62, 1, 0.1, 520);
   private readonly renderer: THREE.WebGLRenderer;
   private readonly clock = new THREE.Clock();
   private readonly player = new THREE.Group();
+  private readonly playerPosition = new THREE.Vector3(0, 0, 8);
   private readonly cameraTarget = new THREE.Vector3();
   private readonly cameraPosition = new THREE.Vector3();
-  private readonly obstacles: THREE.Box3[] = [];
   private readonly keys = new Set<string>();
+  private readonly sky = new THREE.Group();
+  private readonly clouds: THREE.Group[] = [];
+  private readonly sunLight = new THREE.DirectionalLight('#fff0ce', 3.2);
+  private readonly sun = new THREE.Mesh(
+    new THREE.SphereGeometry(4.5, 24, 16),
+    new THREE.MeshBasicMaterial({ color: '#fff0bd' }),
+  );
+  private readonly skyDay = new THREE.Color('#a9d8d0');
+  private readonly skyDusk = new THREE.Color('#d39175');
+  private readonly skyNight = new THREE.Color('#1a2c3b');
   private readonly input: PlayerInput;
   private readonly onStatus: (status: PlayerStatus) => void;
   private readonly resizeObserver: ResizeObserver;
-  private animationFrame: number;
-  private readonly limbs: THREE.Group[] = [];
-  private readonly playerPosition = new THREE.Vector3(0, 0, 8);
+  private animationFrame = 0;
+  private city: CityEnvironment | null = null;
+  private npcs: NpcSystem | null = null;
+  private vehicles: VehicleSystem | null = null;
+  private playerMixer: THREE.AnimationMixer | null = null;
+  private readonly playerActions = new Map<string, THREE.AnimationAction>();
+  private activePlayerAction: THREE.AnimationAction | null = null;
+  private statusElapsed = 1;
+  private skyTime = 0.9;
+  private stamina = 100;
+  private moving = false;
+  private running = false;
+  private verticalVelocity = 0;
+  private grounded = true;
   private yaw = 0;
   private pitch = 0.12;
-  private verticalVelocity = 0;
-  private stamina = 100;
-  private grounded = true;
   private dragging = false;
-  private walkTime = 0;
-  private statusElapsed = 1;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
   private paused = true;
+  private indoors = false;
+  private assetsReady = false;
   private disposed = false;
+  private assetError: string | null = null;
+  private prompt: PromptKind | null = null;
+  private promptName: string | null = null;
+  private dialogueRole: PlayerStatus['dialogueRole'] = null;
+  private dialogueName: string | null = null;
+  private dialogueTime = 0;
+  private activeBuilding: string | null = null;
+  private returnPosition = new THREE.Vector3();
 
   constructor(
     private readonly host: HTMLElement,
@@ -50,13 +82,13 @@ export class GameScene {
   ) {
     this.input = input;
     this.onStatus = onStatus;
-    this.scene.background = new THREE.Color('#a9d8d0');
-    this.scene.fog = new THREE.Fog('#a9d8d0', 65, 155);
+    this.scene.background = this.skyDay.clone();
+    this.scene.fog = new THREE.Fog(this.skyDay, 95, 360);
     this.camera.position.set(0, 4, 10);
     this.cameraTarget.set(0, 1.4, 0);
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.7));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -67,17 +99,20 @@ export class GameScene {
     this.renderer.domElement.addEventListener('pointerdown', this.onPointerDown);
     this.renderer.domElement.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
+    window.addEventListener('pointercancel', this.onPointerUp);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onBlur);
     this.host.appendChild(this.renderer.domElement);
 
-    this.addLighting();
-    this.buildCity();
-    this.buildPlayer();
+    this.player.name = 'Player';
+    this.scene.add(this.player);
+    this.addSkyAndLighting();
     this.resizeObserver = new ResizeObserver(this.resize);
     this.resizeObserver.observe(this.host);
     this.resize();
     this.animationFrame = requestAnimationFrame(this.animate);
+    void this.loadAssets();
   }
 
   dispose(): void {
@@ -85,17 +120,22 @@ export class GameScene {
     cancelAnimationFrame(this.animationFrame);
     this.resizeObserver.disconnect();
     window.removeEventListener('pointerup', this.onPointerUp);
+    window.removeEventListener('pointercancel', this.onPointerUp);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onBlur);
     this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
     this.renderer.domElement.removeEventListener('pointermove', this.onPointerMove);
+    this.npcs?.dispose();
+    this.vehicles?.dispose();
+    this.city?.dispose();
+    this.playerMixer?.stopAllAction();
     this.renderer.dispose();
     this.scene.traverse((object) => {
-      if (object instanceof THREE.Mesh) {
-        object.geometry.dispose();
-        const materials = Array.isArray(object.material) ? object.material : [object.material];
-        materials.forEach((material) => material.dispose());
-      }
+      if (!(object instanceof THREE.Mesh)) return;
+      object.geometry.dispose();
+      const materials = Array.isArray(object.material) ? object.material : [object.material];
+      materials.forEach((material) => material.dispose());
     });
     this.renderer.domElement.remove();
   }
@@ -108,6 +148,8 @@ export class GameScene {
       this.input.z = 0;
       this.input.running = false;
       this.input.jump = false;
+      this.input.brake = false;
+      this.input.interact = false;
     }
   }
 
@@ -121,6 +163,10 @@ export class GameScene {
   };
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
+    if (event.code === 'KeyE') {
+      if (!event.repeat) this.input.interact = true;
+      return;
+    }
     this.keys.add(event.code);
     if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.code)) {
       event.preventDefault();
@@ -131,281 +177,202 @@ export class GameScene {
     this.keys.delete(event.code);
   };
 
+  private readonly onBlur = (): void => {
+    this.keys.clear();
+    this.input.x = 0;
+    this.input.z = 0;
+    this.input.running = false;
+    this.input.jump = false;
+    this.input.brake = false;
+    this.input.interact = false;
+  };
+
   private readonly onPointerDown = (event: PointerEvent): void => {
-    this.dragging = true;
-    this.renderer.domElement.setPointerCapture(event.pointerId);
+    if (event.pointerType === 'mouse' || event.pointerType === 'touch' || event.pointerType === 'pen') {
+      this.dragging = true;
+      this.lastPointerX = event.clientX;
+      this.lastPointerY = event.clientY;
+      this.renderer.domElement.setPointerCapture(event.pointerId);
+    }
   };
 
   private readonly onPointerMove = (event: PointerEvent): void => {
     if (!this.dragging) return;
-    this.yaw -= event.movementX * 0.004;
-    this.pitch = THREE.MathUtils.clamp(this.pitch + event.movementY * 0.003, -0.22, 0.72);
+    const movementX = event.pointerType === 'mouse' ? event.movementX : event.clientX - this.lastPointerX;
+    const movementY = event.pointerType === 'mouse' ? event.movementY : event.clientY - this.lastPointerY;
+    this.lastPointerX = event.clientX;
+    this.lastPointerY = event.clientY;
+    this.yaw -= movementX * 0.004;
+    this.pitch = THREE.MathUtils.clamp(this.pitch + movementY * 0.003, -0.22, 0.72);
   };
 
   private readonly onPointerUp = (): void => {
     this.dragging = false;
   };
 
-  private addLighting(): void {
+  private addSkyAndLighting(): void {
     this.scene.add(new THREE.HemisphereLight('#e4fff5', '#63705a', 2.1));
-    const sun = new THREE.DirectionalLight('#fff0ce', 3.2);
-    sun.position.set(-32, 48, 24);
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(1024, 1024);
-    sun.shadow.camera.left = -48;
-    sun.shadow.camera.right = 48;
-    sun.shadow.camera.top = 48;
-    sun.shadow.camera.bottom = -48;
-    this.scene.add(sun);
-  }
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.set(1024, 1024);
+    this.sunLight.shadow.camera.left = -68;
+    this.sunLight.shadow.camera.right = 68;
+    this.sunLight.shadow.camera.top = 68;
+    this.sunLight.shadow.camera.bottom = -68;
+    this.scene.add(this.sunLight);
+    this.sun.position.set(55, 82, -96);
+    this.sky.add(this.sun);
 
-  private buildCity(): void {
-    const ground = this.makeMesh(
-      new THREE.PlaneGeometry(130, 130),
-      new THREE.MeshStandardMaterial({ color: '#91aa75', roughness: 1 }),
-      0,
-      -0.12,
-      0,
-    );
-    ground.rotation.x = -Math.PI / 2;
-    ground.receiveShadow = true;
-
-    this.makeBox(18, 0.08, 112, '#3c4544', 0, -0.04, 0, true);
-    this.makeBox(112, 0.08, 18, '#3c4544', 0, -0.035, 0, true);
-    this.makeBox(2.2, 0.02, 110, '#d6c9a5', -10.2, 0.015, 0, false);
-    this.makeBox(2.2, 0.02, 110, '#d6c9a5', 10.2, 0.015, 0, false);
-    this.makeBox(110, 0.02, 2.2, '#d6c9a5', 0, 0.02, -10.2, false);
-    this.makeBox(110, 0.02, 2.2, '#d6c9a5', 0, 0.02, 10.2, false);
-
-    for (let z = -51; z <= 51; z += 5) {
-      this.makeBox(0.16, 0.025, 2.4, '#e8dbb5', 0, 0.02, z, false);
-    }
-    for (let x = -51; x <= 51; x += 5) {
-      this.makeBox(2.4, 0.025, 0.16, '#e8dbb5', x, 0.025, 0, false);
-    }
-    for (const offset of [-8.1, 8.1]) {
-      this.makeBox(0.18, 0.025, 110, '#f2e7c7', offset, 0.025, 0, false);
-      this.makeBox(110, 0.025, 0.18, '#f2e7c7', 0, 0.03, offset, false);
-    }
-
-    const buildingPalette = ['#d7ad79', '#d2c8a9', '#aec1ae', '#c98c71', '#b6a4c1'];
-    const shopSigns = ['WARUNG SENJA', 'KEDAI RASA', 'TOKO MAKMUR', 'KOPI PAGI', 'BENGKEL JAYA'];
-    const signColors = ['#ef8b4b', '#4b8475', '#dbbd54', '#597a9a', '#ba6250'];
-    const positions = [-34, -22, 22, 34];
-
-    positions.forEach((z, index) => {
-      [-1, 1].forEach((side) => {
-        const width = 8.5 + (index % 2) * 1.2;
-        const depth = 8.4;
-        const height = 7 + ((index + (side > 0 ? 1 : 0)) % 3) * 2.3;
-        const x = side * 18.5;
-        const color = buildingPalette[(index + (side > 0 ? 1 : 0)) % buildingPalette.length];
-        this.makeBuilding(x, z, width, depth, height, color, shopSigns[index], signColors[index]);
-      });
-    });
-
-    this.addRoadsideProps();
-    this.addStreetLights();
-    this.addCityMarkers();
-  }
-
-  private addRoadsideProps(): void {
-    for (const side of [-1, 1]) {
-      for (const z of [-39, -15, 15, 39]) {
-        const x = side * 12.5;
-        this.makeBox(0.8, 0.62, 0.55, '#4b776c', x, 0.33, z, true);
-        this.makeBox(0.76, 0.07, 0.52, '#d5a467', x, 0.67, z, false);
-        this.makeBox(0.84, 0.08, 0.6, '#514237', x, 0.05, z, false);
-        this.addTree(side * 13.7, z + 4);
+    const cloudMaterial = new THREE.MeshStandardMaterial({ color: '#f5f5ec', roughness: 1 });
+    for (let index = 0; index < 9; index += 1) {
+      const cloud = new THREE.Group();
+      const baseX = ((index * 37) % 190) - 95;
+      const baseZ = ((index * 61) % 180) - 90;
+      for (let puff = 0; puff < 5; puff += 1) {
+        const mesh = new THREE.Mesh(
+          new THREE.SphereGeometry(2.6 + (puff % 3) * 0.45, 10, 8),
+          cloudMaterial,
+        );
+        mesh.position.set(puff * 2.6 - 5, (puff % 2) * 1.2, (puff % 3) * 0.75);
+        cloud.add(mesh);
       }
+      cloud.position.set(baseX, 26 + (index % 4) * 5, baseZ);
+      cloud.userData.speed = 0.7 + (index % 3) * 0.22;
+      this.sky.add(cloud);
+      this.clouds.push(cloud);
     }
-    for (const x of [-39, -15, 15, 39]) {
-      this.addTree(x, 13.5);
-      this.addTree(x, -13.5);
-    }
+    this.scene.add(this.sky);
   }
 
-  private addTree(x: number, z: number): void {
-    this.makeCylinder(0.18, 0.25, 3.1, '#79563b', x, 1.55, z, true);
-    const canopy = new THREE.Group();
-    canopy.position.set(x, 3.7, z);
-    const greens = ['#4f8053', '#5a8b5b', '#668f56'];
-    for (let i = 0; i < 5; i += 1) {
-      const leaf = new THREE.Mesh(
-        new THREE.IcosahedronGeometry(0.8 + (i % 2) * 0.14, 1),
-        new THREE.MeshStandardMaterial({ color: greens[i % greens.length], roughness: 0.92 }),
+  private async loadAssets(): Promise<void> {
+    const loader = new GLTFLoader();
+    try {
+      const entries = await Promise.all(
+        Object.entries(ASSET_PATHS).map(async ([name, path]) => [name, await loader.loadAsync(path)] as const),
       );
-      leaf.position.set(((i % 3) - 1) * 0.52, Math.floor(i / 3) * 0.5, (i - 2) * 0.16);
-      leaf.castShadow = true;
-      canopy.add(leaf);
-    }
-    this.scene.add(canopy);
-  }
-
-  private addStreetLights(): void {
-    for (const z of [-42, -25, -5, 15, 35, 48]) {
-      for (const side of [-1, 1]) {
-        const x = side * 9.2;
-        this.makeCylinder(0.075, 0.085, 4.2, '#4e5952', x, 2.1, z, true);
-        this.makeBox(1.05, 0.09, 0.12, '#4e5952', x + side * 0.45, 4.16, z, true);
-        this.makeBox(0.36, 0.11, 0.3, '#ffe2a0', x + side * 0.9, 4.08, z, false);
+      if (this.disposed) return;
+      const gltfs = new Map(entries);
+      const character = gltfs.get('character');
+      const buildingA = gltfs.get('buildingA');
+      const buildingC = gltfs.get('buildingC');
+      const palmTree = gltfs.get('palmTree');
+      const oakTree = gltfs.get('oakTree');
+      const sedan = gltfs.get('sedan');
+      const taxi = gltfs.get('taxi');
+      const chair = gltfs.get('chair');
+      const sofa = gltfs.get('sofa');
+      if (!character || !buildingA || !buildingC || !palmTree || !oakTree || !sedan || !taxi || !chair || !sofa) {
+        throw new Error('One or more bundled LIFEVERSE models could not be loaded.');
       }
+
+      const assets: GameAssets = {
+        character: character.scene,
+        characterAnimations: character.animations,
+        buildingA: buildingA.scene,
+        buildingC: buildingC.scene,
+        palmTree: palmTree.scene,
+        oakTree: oakTree.scene,
+        sedan: sedan.scene,
+        taxi: taxi.scene,
+        chair: chair.scene,
+        sofa: sofa.scene,
+      };
+      this.city = new CityEnvironment(this.scene, assets);
+      this.city.build();
+      this.npcs = new NpcSystem(this.scene, assets.character, assets.characterAnimations, this.city.pedestrianRoutes);
+      this.vehicles = new VehicleSystem(this.scene, assets, this.city);
+      this.addPlayerModel(assets.character, assets.characterAnimations);
+      this.assetsReady = true;
+      this.emitStatus(true);
+    } catch (error) {
+      if (this.disposed) return;
+      const detail = error instanceof Error ? error.message : String(error);
+      this.assetError = detail;
+      console.error('LIFEVERSE asset loading failed:', error);
+      this.emitStatus(true);
     }
   }
 
-  private addCityMarkers(): void {
-    const sign = this.makeBox(4.4, 2.7, 0.22, '#356a60', -4.5, 1.55, -12.8, true);
-    sign.material = new THREE.MeshStandardMaterial({ color: '#356a60', roughness: 0.82 });
-    this.makeBox(0.12, 3.4, 0.14, '#67614a', -6.1, 1.7, -12.8, true);
-    this.makeBox(0.12, 3.4, 0.14, '#67614a', -2.9, 1.7, -12.8, true);
-    const board = this.makeTextBoard('DISTRIK SENJA', '#f4e3ba', '#356a60');
-    board.position.set(-4.5, 1.55, -12.65);
-    this.scene.add(board);
-
-    const fountain = new THREE.Mesh(
-      new THREE.CylinderGeometry(2.5, 2.7, 0.55, 24),
-      new THREE.MeshStandardMaterial({ color: '#8d9f9a', roughness: 0.72 }),
-    );
-    fountain.position.set(21, 0.27, 0);
-    fountain.receiveShadow = true;
-    fountain.castShadow = true;
-    this.scene.add(fountain);
-    const water = new THREE.Mesh(
-      new THREE.CylinderGeometry(2.15, 2.15, 0.12, 24),
-      new THREE.MeshStandardMaterial({ color: '#7eb7ad', roughness: 0.28, metalness: 0.1 }),
-    );
-    water.position.set(21, 0.58, 0);
-    this.scene.add(water);
-  }
-
-  private makeBuilding(
-    x: number,
-    z: number,
-    width: number,
-    depth: number,
-    height: number,
-    color: string,
-    label: string,
-    signColor: string,
-  ): void {
-    const frontX = x < 0 ? x + width / 2 : x - width / 2;
-    this.makeBox(width, height, depth, color, x, height / 2, z, true);
-    this.obstacles.push(new THREE.Box3(
-      new THREE.Vector3(x - width / 2 - PLAYER_RADIUS, 0, z - depth / 2 - PLAYER_RADIUS),
-      new THREE.Vector3(x + width / 2 + PLAYER_RADIUS, height, z + depth / 2 + PLAYER_RADIUS),
-    ));
-
-    const front = x < 0 ? 1 : -1;
-    const awning = this.makeBox(0.8, 0.3, depth + 0.2, signColor, frontX + front * 0.55, 2.7, z, true);
-    awning.rotation.z = front * -0.04;
-    const sign = this.makeTextBoard(label, '#fff3d4', signColor);
-    sign.rotation.y = x < 0 ? Math.PI / 2 : -Math.PI / 2;
-    sign.position.set(frontX + front * 0.12, 3.5, z);
-    this.scene.add(sign);
-
-    for (const windowZ of [-depth * 0.28, depth * 0.28]) {
-      this.makeBox(0.06, 1.05, 1.45, '#94b8b2', frontX + front * 0.06, 5.1, z + windowZ, false);
-      this.makeBox(0.09, 0.08, 1.58, '#f1dfbd', frontX + front * 0.1, 5.65, z + windowZ, false);
-      this.makeBox(0.09, 0.08, 1.58, '#f1dfbd', frontX + front * 0.1, 4.55, z + windowZ, false);
-    }
-    this.makeBox(width + 0.35, 0.28, depth + 0.35, '#9d7657', x, height + 0.14, z, true);
-  }
-
-  private makeTextBoard(text: string, foreground: string, background: string): THREE.Mesh {
-    const canvas = document.createElement('canvas');
-    canvas.width = 512;
-    canvas.height = 128;
-    const context = canvas.getContext('2d');
-    if (!context) throw new Error('Canvas 2D context is unavailable for city signage.');
-    context.fillStyle = background;
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.fillStyle = foreground;
-    context.font = '700 43px Arial, sans-serif';
-    context.textAlign = 'center';
-    context.textBaseline = 'middle';
-    context.fillText(text, canvas.width / 2, canvas.height / 2, 480);
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    return new THREE.Mesh(
-      new THREE.PlaneGeometry(3.2, 0.8),
-      new THREE.MeshStandardMaterial({ map: texture, roughness: 0.9, side: THREE.DoubleSide }),
-    );
-  }
-
-  private buildPlayer(): void {
-    const skin = new THREE.MeshStandardMaterial({ color: '#bd8667', roughness: 0.88 });
-    const shirt = new THREE.MeshStandardMaterial({ color: '#e57752', roughness: 0.92 });
-    const trousers = new THREE.MeshStandardMaterial({ color: '#344e58', roughness: 0.95 });
-    const shoes = new THREE.MeshStandardMaterial({ color: '#e6d9bd', roughness: 0.82 });
-
-    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, 0.72, 10), shirt);
-    torso.position.y = 1.22;
-    torso.castShadow = true;
-    this.player.add(torso);
-
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.2, 14, 12), skin);
-    head.position.y = 1.82;
-    head.castShadow = true;
-    this.player.add(head);
-    const hair = new THREE.Mesh(
-      new THREE.SphereGeometry(0.205, 14, 8, 0, Math.PI * 2, 0, Math.PI * 0.48),
-      new THREE.MeshStandardMaterial({ color: '#302b28', roughness: 0.95 }),
-    );
-    hair.position.y = 1.89;
-    hair.castShadow = true;
-    this.player.add(hair);
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.095, 0.14, 8), skin);
-    neck.position.y = 1.66;
-    neck.castShadow = true;
-    this.player.add(neck);
-
-    const armGeometry = new THREE.CylinderGeometry(0.085, 0.105, 0.52, 8);
-    const legGeometry = new THREE.CylinderGeometry(0.115, 0.13, 0.55, 8);
-    for (const side of [-1, 1]) {
-      const arm = new THREE.Group();
-      arm.position.set(side * 0.38, 1.44, 0);
-      const upperArm = new THREE.Mesh(armGeometry, shirt);
-      upperArm.position.y = -0.24;
-      upperArm.castShadow = true;
-      arm.add(upperArm);
-      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 8), skin);
-      hand.position.y = -0.51;
-      arm.add(hand);
-      this.player.add(arm);
-      this.limbs.push(arm);
-
-      const leg = new THREE.Group();
-      leg.position.set(side * 0.17, 0.84, 0);
-      const trouserLeg = new THREE.Mesh(legGeometry, trousers);
-      trouserLeg.position.y = -0.27;
-      trouserLeg.castShadow = true;
-      leg.add(trouserLeg);
-      const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.12, 0.34), shoes);
-      shoe.position.set(0, -0.54, -0.08);
-      shoe.castShadow = true;
-      leg.add(shoe);
-      this.player.add(leg);
-      this.limbs.push(leg);
-    }
+  private addPlayerModel(template: THREE.Object3D, animations: THREE.AnimationClip[]): void {
+    const model = cloneRig(template);
+    this.fitCharacter(model, 1.76);
+    this.player.add(model);
+    this.playerMixer = new THREE.AnimationMixer(model);
+    animations.forEach((clip) => this.playerActions.set(clip.name.toLowerCase(), this.playerMixer!.clipAction(clip)));
     this.player.position.copy(this.playerPosition);
-    this.player.traverse((object) => {
-      if (object instanceof THREE.Mesh) object.castShadow = true;
+    this.playPlayerAnimation('idle', 0);
+  }
+
+  private fitCharacter(model: THREE.Object3D, targetHeight: number): void {
+    model.updateMatrixWorld(true);
+    const bounds = new THREE.Box3().setFromObject(model);
+    const height = Math.max(bounds.getSize(new THREE.Vector3()).y, 0.01);
+    model.scale.multiplyScalar(targetHeight / height);
+    model.updateMatrixWorld(true);
+    const fitted = new THREE.Box3().setFromObject(model);
+    model.position.y -= fitted.min.y;
+    model.traverse((object) => {
+      if (object instanceof THREE.Mesh) {
+        object.castShadow = true;
+        object.receiveShadow = true;
+      }
     });
-    this.scene.add(this.player);
   }
 
   private readonly animate = (): void => {
     if (this.disposed) return;
     const delta = Math.min(this.clock.getDelta(), 0.05);
-    if (!this.paused) {
+    if (!this.paused && this.assetsReady) {
+      if (!this.indoors) this.updateSky(delta);
       this.updatePlayer(delta);
+      this.playerMixer?.update(delta);
+      if (!this.indoors) {
+        this.npcs?.update(delta);
+      }
       this.updateCamera(delta);
+      if (this.dialogueTime > 0) {
+        this.dialogueTime -= delta;
+        if (this.dialogueTime <= 0) this.dialogueRole = null;
+      }
+      this.statusElapsed += delta;
+      if (this.statusElapsed >= 0.12) {
+        this.statusElapsed = 0;
+        this.emitStatus();
+      }
     }
     this.renderer.render(this.scene, this.camera);
     this.animationFrame = requestAnimationFrame(this.animate);
   };
 
+  private updateSky(delta: number): void {
+    this.skyTime = (this.skyTime + delta * 0.0015) % (Math.PI * 2);
+    const height = Math.sin(this.skyTime);
+    this.sun.position.set(Math.cos(this.skyTime) * 125, height * 115, -70);
+    this.sunLight.position.copy(this.sun.position);
+    this.sunLight.intensity = 0.45 + Math.max(0, height) * 2.8;
+    const skyTarget = height < 0.12
+      ? this.skyNight.clone().lerp(this.skyDusk, THREE.MathUtils.clamp((height + 0.24) / 0.36, 0, 1))
+      : this.skyDusk.clone().lerp(this.skyDay, THREE.MathUtils.clamp((height - 0.12) / 0.4, 0, 1));
+    (this.scene.background as THREE.Color).lerp(skyTarget, delta * 0.12);
+    if (this.scene.fog instanceof THREE.Fog) this.scene.fog.color.copy(this.scene.background as THREE.Color);
+    for (const cloud of this.clouds) {
+      cloud.position.x += delta * Number(cloud.userData.speed);
+      if (cloud.position.x > 130) cloud.position.x = -130;
+    }
+  }
+
   private updatePlayer(delta: number): void {
+    if (this.input.interact) {
+      this.input.interact = false;
+      this.activatePrompt();
+    }
+    if (this.vehicles?.isDriving) {
+      this.updateVehicle(delta);
+      return;
+    }
+    if (!this.indoors) {
+      this.vehicles?.update(delta, { throttle: 0, brake: 0, steer: 0 }, (x, z) => !this.collides(x, z));
+    }
+
     let inputX = this.input.x;
     let inputZ = this.input.z;
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) inputX -= 1;
@@ -418,13 +385,14 @@ export class GameScene {
       inputX /= magnitude;
       inputZ /= magnitude;
     }
-
     const moving = magnitude > 0.08;
     const wantsRun = this.input.running || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
     const running = moving && wantsRun && this.stamina > 0;
     const speed = running ? 8.2 : 4.8;
     if (running) this.stamina = Math.max(0, this.stamina - delta * 17);
     else this.stamina = Math.min(100, this.stamina + delta * 11);
+    this.moving = moving;
+    this.running = running;
 
     if ((this.input.jump || this.keys.has('Space')) && this.grounded) {
       this.verticalVelocity = 7.1;
@@ -449,34 +417,51 @@ export class GameScene {
       const moveX = (rightX * inputX + forwardX * -inputZ) * speed * delta;
       const moveZ = (rightZ * inputX + forwardZ * -inputZ) * speed * delta;
       this.moveWithCollision(moveX, moveZ);
-      const movementYaw = Math.atan2(moveX, moveZ);
       this.player.rotation.y = THREE.MathUtils.lerp(
         this.player.rotation.y,
-        movementYaw,
+        Math.atan2(moveX, moveZ),
         Math.min(delta * 12, 1),
       );
-      this.walkTime += delta * (running ? 12 : 8);
-      const swing = Math.sin(this.walkTime) * (running ? 0.62 : 0.38);
-      this.limbs[0].rotation.x = swing;
-      this.limbs[1].rotation.x = -swing;
-      this.limbs[2].rotation.x = -swing * 0.82;
-      this.limbs[3].rotation.x = swing * 0.82;
+      this.playPlayerAnimation(running ? 'sprint' : 'walk', 0.18);
     } else {
-      this.limbs.forEach((limb) => {
-        limb.rotation.x = THREE.MathUtils.lerp(limb.rotation.x, 0, Math.min(delta * 9, 1));
-      });
+      this.playPlayerAnimation('idle', 0.24);
     }
     this.player.position.copy(this.playerPosition);
-    this.statusElapsed += delta;
-    if (this.statusElapsed >= 0.12) {
-      this.statusElapsed = 0;
-      this.onStatus({ stamina: Math.round(this.stamina), moving, running });
-    }
+    this.refreshPrompt();
+  }
+
+  private updateVehicle(delta: number): void {
+    let steer = this.input.x;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) steer -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) steer += 1;
+    const throttle = Math.max(
+      this.input.running ? 1 : 0,
+      this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0,
+    );
+    const brake = Math.max(
+      this.input.brake ? 1 : 0,
+      this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0,
+    );
+    this.vehicles?.update(
+      delta,
+      { throttle, brake, steer },
+      (x, z) => !this.collides(x, z),
+    );
+    const position = this.vehicles?.playerCarPosition;
+    if (position) this.playerPosition.copy(position);
+    this.moving = Math.abs(this.vehicles?.playerSpeed ?? 0) > 0.1;
+    this.running = false;
+    this.refreshPrompt();
   }
 
   private moveWithCollision(moveX: number, moveZ: number): void {
     const nextX = this.playerPosition.x + moveX;
     const nextZ = this.playerPosition.z + moveZ;
+    if (this.indoors) {
+      this.playerPosition.x = THREE.MathUtils.clamp(nextX, -5.8, 5.8);
+      this.playerPosition.z = THREE.MathUtils.clamp(nextZ, -5.8, 5.8);
+      return;
+    }
     if (Math.abs(nextX) < CITY_LIMIT && !this.collides(nextX, this.playerPosition.z)) {
       this.playerPosition.x = nextX;
     }
@@ -486,75 +471,161 @@ export class GameScene {
   }
 
   private collides(x: number, z: number): boolean {
-    return this.obstacles.some((box) => box.containsPoint(new THREE.Vector3(x, 0.8, z)));
+    if (!this.city) return false;
+    return this.city.colliders.some((box) => box.containsPoint(new THREE.Vector3(x, 0.8, z)));
   }
 
   private updateCamera(delta: number): void {
-    const distance = 6.4;
+    const driving = this.vehicles?.isDriving ?? false;
+    const distance = this.indoors ? 3.7 : driving ? 8.5 : 6.4;
     const horizontal = Math.cos(this.pitch) * distance;
     this.cameraPosition.set(
       this.playerPosition.x + Math.sin(this.yaw) * horizontal,
-      this.playerPosition.y + 2.1 + Math.sin(this.pitch) * distance,
+      this.playerPosition.y + (driving ? 3 : 2.1) + Math.sin(this.pitch) * distance,
       this.playerPosition.z + Math.cos(this.yaw) * horizontal,
     );
     this.camera.position.lerp(this.cameraPosition, Math.min(delta * 7, 1));
-    this.cameraTarget.set(this.playerPosition.x, this.playerPosition.y + 1.15, this.playerPosition.z);
+    this.cameraTarget.set(
+      this.playerPosition.x,
+      this.playerPosition.y + (driving ? 1.1 : 1.15),
+      this.playerPosition.z,
+    );
     this.camera.lookAt(this.cameraTarget);
   }
 
-  private makeBox(
-    width: number,
-    height: number,
-    depth: number,
-    color: string,
-    x: number,
-    y: number,
-    z: number,
-    shadows: boolean,
-  ): THREE.Mesh {
-    return this.makeMesh(
-      new THREE.BoxGeometry(width, height, depth),
-      new THREE.MeshStandardMaterial({ color, roughness: 0.88 }),
-      x,
-      y,
-      z,
-      shadows,
-    );
+  private refreshPrompt(): void {
+    const position = this.vehicles?.isDriving ? this.vehicles.playerCarPosition : this.playerPosition;
+    if (!position) return;
+    this.prompt = null;
+    this.promptName = null;
+    if (this.indoors) {
+      this.prompt = 'exitBuilding';
+    } else if (this.vehicles?.isDriving) {
+      this.prompt = 'exitVehicle';
+    } else {
+      const citizen = this.npcs?.nearest(position, 2.8) ?? null;
+      const vehicle = this.vehicles?.nearestInteractable(position, 5.4) ?? null;
+      const door = this.nearestDoor(position, 3.6);
+      if (citizen) {
+        this.prompt = 'npc';
+        this.promptName = citizen.name;
+      } else if (vehicle) {
+        this.prompt = 'vehicle';
+        this.promptName = vehicle.name;
+      } else if (door) {
+        this.prompt = 'building';
+        this.promptName = door.name;
+      }
+    }
   }
 
-  private makeCylinder(
-    radiusTop: number,
-    radiusBottom: number,
-    height: number,
-    color: string,
-    x: number,
-    y: number,
-    z: number,
-    shadows: boolean,
-  ): THREE.Mesh {
-    return this.makeMesh(
-      new THREE.CylinderGeometry(radiusTop, radiusBottom, height, 9),
-      new THREE.MeshStandardMaterial({ color, roughness: 0.9 }),
-      x,
-      y,
-      z,
-      shadows,
-    );
+  private emitStatus(force = false): void {
+    if (!force && this.statusElapsed !== 0) return;
+    const position = this.vehicles?.isDriving ? this.vehicles.playerCarPosition : this.playerPosition;
+    const location = position ?? this.playerPosition;
+    this.onStatus({
+      stamina: Math.round(this.stamina),
+      moving: this.moving,
+      running: this.running,
+      inVehicle: this.vehicles?.isDriving ?? false,
+      position: { x: location.x, z: location.z },
+      prompt: this.prompt,
+      promptName: this.promptName,
+      dialogueRole: this.dialogueRole,
+      dialogueName: this.dialogueName,
+      buildingName: this.activeBuilding,
+      assetError: this.assetError,
+      assetLoading: !this.assetsReady && !this.assetError,
+    });
   }
 
-  private makeMesh(
-    geometry: THREE.BufferGeometry,
-    material: THREE.Material,
-    x: number,
-    y: number,
-    z: number,
-    shadows = false,
-  ): THREE.Mesh {
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.position.set(x, y, z);
-    mesh.castShadow = shadows;
-    mesh.receiveShadow = shadows;
-    this.scene.add(mesh);
-    return mesh;
+  private nearestDoor(position: THREE.Vector3, maxDistance: number): BuildingDoor | null {
+    if (!this.city) return null;
+    let nearest: BuildingDoor | null = null;
+    let bestDistance = maxDistance;
+    for (const door of this.city.doors) {
+      const distance = Math.hypot(door.position.x - position.x, door.position.z - position.z);
+      if (distance < bestDistance) {
+        nearest = door;
+        bestDistance = distance;
+      }
+    }
+    return nearest;
+  }
+
+  private activatePrompt(): void {
+    if (this.indoors) {
+      this.exitBuilding();
+      return;
+    }
+    if (this.vehicles?.isDriving) {
+      const position = this.vehicles.exit();
+      if (position) {
+        this.playerPosition.copy(position);
+        this.player.visible = true;
+      }
+      return;
+    }
+    if (this.prompt === 'npc') {
+      const citizen = this.npcs?.nearest(this.playerPosition, 2.8);
+      if (citizen && this.npcs) {
+        this.dialogueRole = this.npcs.interact(citizen);
+        this.dialogueName = citizen.name;
+        this.dialogueTime = 5;
+      }
+    } else if (this.prompt === 'vehicle') {
+      const vehicle = this.vehicles?.nearestInteractable(this.playerPosition, 5.4);
+      if (vehicle) {
+        this.vehicles?.enter(vehicle);
+        this.player.visible = false;
+      }
+    } else if (this.prompt === 'building') {
+      const door = this.nearestDoor(this.playerPosition, 3.6);
+      if (door) this.enterBuilding(door.name);
+    }
+  }
+
+  private enterBuilding(name: string): void {
+    if (!this.city) return;
+    this.returnPosition.copy(this.playerPosition);
+    this.activeBuilding = name;
+    this.indoors = true;
+    this.city.root.visible = false;
+    this.city.interior.visible = true;
+    if (this.npcs) this.npcs.root.visible = false;
+    if (this.vehicles) this.vehicles.root.visible = false;
+    this.sky.visible = false;
+    this.scene.background = new THREE.Color('#d9c8a9');
+    this.scene.fog = null;
+    this.playerPosition.set(0, 0, 0);
+    this.player.position.copy(this.playerPosition);
+    this.yaw = 0;
+    this.pitch = 0.05;
+    this.prompt = 'exitBuilding';
+  }
+
+  private exitBuilding(): void {
+    if (!this.city) return;
+    this.indoors = false;
+    this.activeBuilding = null;
+    this.city.root.visible = true;
+    this.city.interior.visible = false;
+    if (this.npcs) this.npcs.root.visible = true;
+    if (this.vehicles) this.vehicles.root.visible = true;
+    this.sky.visible = true;
+    this.scene.background = this.skyDay.clone();
+    this.scene.fog = new THREE.Fog(this.skyDay, 95, 360);
+    this.playerPosition.copy(this.returnPosition);
+    this.player.position.copy(this.playerPosition);
+    this.prompt = null;
+    this.promptName = null;
+  }
+
+  private playPlayerAnimation(name: string, fade: number): void {
+    const next = this.playerActions.get(name);
+    if (!next || next === this.activePlayerAction) return;
+    this.activePlayerAction?.fadeOut(fade);
+    next.reset().fadeIn(fade).play();
+    this.activePlayerAction = next;
   }
 }

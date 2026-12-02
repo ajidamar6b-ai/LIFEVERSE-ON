@@ -64,7 +64,7 @@ button:focus-visible { outline: 2px solid #e8ad72; outline-offset: 4px; }
 .map-road--horizontal { top: 46%; left: 0; width: 100%; height: 13px; }
 .map-block { position: absolute; width: 31px; height: 28px; border: 1px solid rgba(242,226,183,.2); border-radius: 2px; background: #889173; }
 .map-block--one { top: 12px; left: 18px; }.map-block--two { top: 12px; right: 18px; }.map-block--three { bottom: 12px; left: 18px; }.map-block--four { right: 18px; bottom: 12px; }
-.map-player { position: absolute; z-index: 2; top: 56%; left: 44%; display: grid; width: 18px; height: 18px; place-items: center; border-radius: 50%; background: rgba(237,185,119,.3); }
+.map-player { position: absolute; z-index: 2; top: 56%; left: 44%; display: grid; width: 18px; height: 18px; transform: translate(-50%, -50%); place-items: center; border-radius: 50%; background: rgba(237,185,119,.3); }
 .map-player i { width: 7px; height: 7px; border: 2px solid #ffdfa8; border-radius: 50%; background: #bd7554; box-shadow: 0 0 10px #f7c188; }
 .map-map-label { position: absolute; right: 5px; bottom: 4px; color: rgba(255,255,255,.72); font-size: 7px; text-shadow: 0 1px 3px #34423a; }
 
@@ -73,6 +73,19 @@ button:focus-visible { outline: 2px solid #e8ad72; outline-offset: 4px; }
 .objective-copy { color: rgba(242,240,229,.76); font-size: 10px; line-height: 1.5; }
 .control-hint { position: absolute; z-index: 1; bottom: 25px; left: 50%; width: max-content; max-width: calc(100% - 32px); padding: 9px 16px; transform: translateX(-50%); border: 1px solid rgba(255,255,255,.13); border-radius: 99px; color: rgba(245,242,230,.83); background: rgba(19,31,29,.55); font-size: 10px; letter-spacing: .015em; text-align: center; backdrop-filter: blur(8px); }
 .mobile-controls { display: none; }
+.interaction-prompt, .dialogue-card, .asset-notice { position: absolute; z-index: 2; border: 1px solid rgba(255,255,255,.2); border-radius: 8px; background: rgba(19,31,29,.78); box-shadow: 0 8px 26px rgba(0,0,0,.2); backdrop-filter: blur(12px); }
+.interaction-prompt { right: 38px; bottom: 35px; display: flex; align-items: center; gap: 11px; padding: 10px 12px; }
+.interaction-key { display: grid; width: 31px; height: 31px; place-items: center; border: 1px solid rgba(232,189,135,.68); border-radius: 5px; color: #f0c990; font-weight: 700; }
+.interaction-prompt > span:nth-child(2) { display: grid; gap: 3px; }
+.interaction-prompt strong { font-size: 11px; }
+.interaction-prompt small { color: rgba(242,240,229,.67); font-size: 9px; }
+.interaction-prompt button { min-height: 32px; padding: 0 10px; border: 1px solid rgba(255,255,255,.25); border-radius: 4px; color: #fff7e8; background: rgba(255,255,255,.08); cursor: pointer; font-size: 10px; }
+.dialogue-card { right: 38px; bottom: 96px; display: grid; width: min(310px, calc(100vw - 32px)); gap: 5px; padding: 12px 14px; }
+.dialogue-card strong { color: #f0c990; font-size: 11px; }
+.dialogue-card span { color: rgba(242,240,229,.86); font-size: 10px; line-height: 1.5; }
+.asset-notice { top: 77px; left: 50%; display: grid; max-width: min(420px, calc(100vw - 32px)); gap: 5px; padding: 10px 14px; transform: translateX(-50%); color: rgba(249,247,236,.9); font-size: 10px; text-align: center; }
+.asset-notice--error { border-color: rgba(232,138,111,.65); background: rgba(69,35,30,.88); }
+.asset-notice--error span { overflow-wrap: anywhere; color: rgba(255,238,226,.8); }
 
 .menu-screen { position: absolute; z-index: 3; inset: 0; display: flex; flex-direction: column; padding: 31px 5.1% 25px; overflow: hidden; background: #182727; }
 .menu-backdrop { position: absolute; inset: 0; background: linear-gradient(90deg, rgba(17,29,30,.97) 0%, rgba(19,32,32,.88) 31%, rgba(20,34,32,.44) 64%, rgba(17,27,25,.17) 100%), linear-gradient(0deg, rgba(15,25,24,.82), transparent 46%), radial-gradient(ellipse at 75% 38%, #748568 0%, #49615a 30%, #263b39 61%, #192b2d 82%); }
@@ -163,6 +176,13 @@ h1, h2 { margin: 19px 0 13px; font-family: 'Manrope', sans-serif; font-size: cla
   .touch-button { display: grid; width: 58px; height: 58px; place-items: center; border: 1px solid rgba(255,255,255,.3); border-radius: 50%; color: #fff7e8; background: rgba(21,35,32,.62); font-size: 10px; backdrop-filter: blur(6px); touch-action: none; }
   .touch-button:active, .touch-button.is-active { color: #1d2927; background: #e2b47b; }
   .touch-jump { width: 68px; height: 68px; margin-bottom: 24px; }
+  .touch-interact { width: 52px; height: 52px; margin-bottom: 4px; font-size: 9px; }
+  .interaction-prompt { right: auto; bottom: 145px; left: 50%; max-width: calc(100vw - 24px); padding: 8px; transform: translateX(-50%); }
+  .interaction-key, .interaction-prompt button { display: none; }
+  .interaction-prompt strong { font-size: 10px; }
+  .interaction-prompt button { min-height: 30px; padding: 0 8px; font-size: 9px; }
+  .dialogue-card { right: 14px; bottom: 218px; width: min(250px, calc(100vw - 28px)); padding: 9px 11px; }
+  .asset-notice { top: 73px; max-width: calc(100vw - 28px); padding: 8px 10px; font-size: 9px; }
   .menu-screen { padding: 23px 23px 19px; }
   .menu-top .brand-mark { font-size: 10px; }
   .menu-top .brand-symbol { width: 26px; height: 26px; font-size: 12px; }
@@ -186,6 +206,22 @@ h1, h2 { margin: 19px 0 13px; font-family: 'Manrope', sans-serif; font-size: cla
   .menu-footer span:last-child { display: none; }
   .overlay-panel { padding: 25px 22px; }
   .overlay-brand { margin-bottom: 30px; }
+}
+
+@media (pointer: coarse) and (min-width: 701px) {
+  .control-hint { display: none; }
+  .mobile-controls { position: absolute; z-index: 2; right: 28px; bottom: 24px; left: 28px; display: flex; align-items: flex-end; justify-content: space-between; pointer-events: none; }
+  .joystick { position: relative; display: grid; width: 112px; height: 112px; place-items: center; border: 1px solid rgba(255,255,255,.24); border-radius: 50%; background: rgba(21,35,32,.38); pointer-events: auto; touch-action: none; }
+  .joystick::before { position: absolute; width: 70px; height: 70px; border: 1px solid rgba(255,255,255,.1); border-radius: 50%; content: ''; }
+  .joystick-knob { z-index: 1; width: 44px; height: 44px; border: 1px solid rgba(255,255,255,.38); border-radius: 50%; background: rgba(226,180,123,.57); box-shadow: 0 2px 8px rgba(0,0,0,.25); }
+  .touch-actions { display: flex; align-items: flex-end; gap: 10px; pointer-events: auto; }
+  .touch-button { display: grid; width: 64px; height: 64px; place-items: center; border: 1px solid rgba(255,255,255,.3); border-radius: 50%; color: #fff7e8; background: rgba(21,35,32,.62); font-size: 11px; backdrop-filter: blur(6px); touch-action: none; }
+  .touch-button:active, .touch-button.is-active { color: #1d2927; background: #e2b47b; }
+  .touch-jump { width: 72px; height: 72px; margin-bottom: 25px; }
+  .touch-interact { width: 58px; height: 58px; margin-bottom: 4px; }
+  .interaction-prompt { right: auto; bottom: 142px; left: 50%; transform: translateX(-50%); }
+  .interaction-key, .interaction-prompt button { display: none; }
+  .dialogue-card { right: 28px; bottom: 224px; }
 }
 
 @media (max-height: 560px) and (min-width: 701px) {
