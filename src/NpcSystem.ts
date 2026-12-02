@@ -55,6 +55,18 @@ const CITIZENS: Array<{ name: string; role: NpcRole; task: string }> = [
   { name: 'Lestari', role: 'worker', task: 'merapikan toko' },
   { name: 'Made', role: 'guard', task: 'berpatroli sore' },
   { name: 'Nanda', role: 'student', task: 'pulang dari kampus' },
+  { name: 'Kian', role: 'worker', task: 'menyebrang jalan' },
+  { name: 'Siska', role: 'vendor', task: 'buka kios' },
+  { name: 'Yoga', role: 'courier', task: 'antar dokumen' },
+  { name: 'Caca', role: 'student', task: 'menuju perpustakaan' },
+  { name: 'Surya', role: 'guard', task: 'mengawasi persimpangan' },
+  { name: 'Meli', role: 'worker', task: 'menyeberang ke kantor' },
+  { name: 'Taufik', role: 'mechanic', task: 'menuju bengkel' },
+  { name: 'Sarah', role: 'vendor', task: 'memilih bahan' },
+  { name: 'Rendi', role: 'courier', task: 'mencari pelanggan' },
+  { name: 'Novi', role: 'student', task: 'jalan santai' },
+  { name: 'Adi', role: 'guard', task: 'patroli trotoar' },
+  { name: 'Bella', role: 'worker', task: 'pulang kerja' },
 ];
 
 export class NpcSystem {
@@ -169,7 +181,10 @@ export class NpcSystem {
   }
 
   private play(citizen: Citizen, name: string, fade: number): void {
-    const action = citizen.actions.get(name);
+    const action = citizen.actions.get(name)
+      ?? [...citizen.actions.entries()].find(([clipName]) =>
+        clipName.includes(name),
+      )?.[1];
     if (!action || action === citizen.currentAction) return;
     citizen.currentAction?.fadeOut(fade);
     action.reset().fadeIn(fade).play();

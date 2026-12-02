@@ -9,6 +9,7 @@ const initialStatus: PlayerStatus = {
   moving: false,
   running: false,
   inVehicle: false,
+  speed: 0,
   position: { x: 0, z: 8 },
   prompt: null,
   promptName: null,
@@ -22,6 +23,15 @@ const initialStatus: PlayerStatus = {
 function App() {
   const [language, setLanguage] = useState<Language>(getSavedLanguage);
   const [screen, setScreen] = useState<Screen>('menu');
+  const [phoneOpen, setPhoneOpen] = useState(false);
+  const [phoneTab, setPhoneTab] = useState<'home' | 'map' | 'camera' | 'messages' | 'bank' | 'jobs'>('home');
+  const [money, setMoney] = useState(() => Number(localStorage.getItem('lifeverse-money') ?? '125000'));
+  const [sms, setSms] = useState('Selamat datang di LIFEVERSE. Ambil pekerjaan di aplikasi Kerja.');
+  const [transferAmount, setTransferAmount] = useState('25000');
+  const [cameraReady, setCameraReady] = useState(false);
+  const [cameraError, setCameraError] = useState('');
+  const [mapTarget, setMapTarget] = useState({ x: 50, y: 50 });
+  const videoRef = useRef<HTMLVideoElement>(null);
   const [settingsReturnTo, setSettingsReturnTo] = useState<'menu' | 'playing'>('menu');
   const [gameStarted, setGameStarted] = useState(false);
   const [status, setStatus] = useState<PlayerStatus>(initialStatus);
@@ -89,6 +99,40 @@ function App() {
     saveLanguage(next);
   }, []);
 
+  const updateMoney = (amount: number) => {
+    setMoney((current) => {
+      const next = Math.max(0, current + amount);
+      localStorage.setItem('lifeverse-money', String(next));
+      return next;
+    });
+  };
+
+  const openPhoneTab = (tab: typeof phoneTab) => {
+    setPhoneOpen(true);
+    setPhoneTab(tab);
+  };
+
+  const closePhone = () => {
+    setPhoneOpen(false);
+    const stream = videoRef.current?.srcObject;
+    if (stream instanceof MediaStream) stream.getTracks().forEach((track) => track.stop());
+  };
+
+  const startCamera = async () => {
+    setCameraError('');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play();
+      }
+      setCameraReady(true);
+    } catch (error) {
+      setCameraReady(false);
+      setCameraError(error instanceof Error ? error.message : String(error));
+    }
+  };
+
   const startGame = () => {
     setStatus(initialStatus);
     inputRef.current.x = 0;
@@ -149,11 +193,14 @@ function App() {
         <>
           <div className="world-wash" aria-hidden="true" />
           <header className="top-bar">
-            <div className="brand-mark"><span className="brand-symbol">L</span><span>LIFEVERSE</span></div>
             <div className="location"><span className="location-dot" /><span>{status.buildingName ? `${t.inside}: ${status.buildingName}` : t.district}</span><span className="location-divider">/</span><span>{t.city}</span></div>
-            <button className="icon-button pause-button" onClick={() => setScreen('paused')} aria-label={t.pause} title={t.pause}>
-              <span className="pause-glyph"><i /><i /></span>
-            </button>
+            <div className="top-actions">
+              <button className="money-chip" onClick={() => openPhoneTab('bank')}><span>RP</span><strong>{money.toLocaleString('id-ID')}</strong></button>
+              <button className="phone-button" onClick={() => openPhoneTab('home')} aria-label="Buka HP" title="HP">▰</button>
+              <button className="icon-button pause-button" onClick={() => setScreen('paused')} aria-label={t.pause} title={t.pause}>
+                <span className="pause-glyph"><i /><i /></span>
+              </button>
+            </div>
           </header>
 
           <section className="hud" aria-label="Player status">
@@ -162,7 +209,7 @@ function App() {
               <div className="player-details"><strong>Aruna Putri</strong><span><i className="online-dot" /> {t.status}</span></div>
             </div>
             <div className="status-list">
-              {(['health', 'stamina', 'hunger', 'thirst'] as const).map((kind) => (
+              {(['health'] as const).map((kind) => (
                 <div className={`status-item status-${kind}`} key={kind}>
                   <span className="status-icon">{kind === 'health' ? '♥' : kind === 'stamina' ? 'ϟ' : kind === 'hunger' ? '◇' : '◉'}</span>
                   <div className="status-content"><span>{t[kind]}</span><div className="meter"><i style={{ width: `${statusValue(kind)}%` }} /></div></div>
@@ -171,9 +218,27 @@ function App() {
             </div>
           </section>
 
+          {status.inVehicle && (
+            <div className="vehicle-speedometer" aria-label="Kecepatan kendaraan">
+              <div className="speedometer-dial">
+                <span className="speedometer-ticks" aria-hidden="true" />
+                <strong>{Math.round(Math.abs(status.speed) * 7.2)}</strong>
+                <small>KM/H</small>
+              </div>
+              <div className="speedometer-meta">
+                <span>{status.speed < -0.2 ? 'R' : status.speed > 0.2 ? 'D' : 'N'}</span>
+                <div><i className={status.moving ? 'is-moving' : ''} /> <small>{status.moving ? 'DRIVE' : 'IDLE'}</small></div>
+              </div>
+            </div>
+          )}
+
           <div className="minimap-card">
             <div className="map-label">{t.minimap}<span>{t.north} ↑</span></div>
-            <div className="mini-map">
+            <button
+              className="mini-map"
+              onClick={() => openPhoneTab('map')}
+              aria-label="Buka peta"
+            >
               <span className="map-road map-road--vertical" /><span className="map-road map-road--horizontal" />
               <span className="map-block map-block--one" /><span className="map-block map-block--two" />
               <span className="map-block map-block--three" /><span className="map-block map-block--four" />
@@ -185,7 +250,7 @@ function App() {
                 }}
               ><i /></span>
               <span className="map-map-label">{t.district}</span>
-            </div>
+            </button>
           </div>
 
           <div className="objective-card">
@@ -211,24 +276,134 @@ function App() {
             </div>
           )}
 
-          <div className="mobile-controls" aria-label={t.mobileControls}>
-            <div
-              className="joystick"
-              onPointerDown={(event) => {
-                event.currentTarget.setPointerCapture(event.pointerId);
-                setJoystick(event);
-              }}
-              onPointerMove={(event) => {
-                if (joystickRef.current?.pointerId === event.pointerId) setJoystick(event);
-              }}
-              onPointerUp={clearJoystick}
-              onPointerCancel={clearJoystick}
-              role="application"
-              aria-label={t.mobileControls}
-            >
-              <span className="joystick-knob" style={{ transform: `translate(${joystickPosition.x * 24}px, ${joystickPosition.y * 24}px)` }} />
+          {phoneOpen && (
+            <div className="phone-overlay" role="dialog" aria-label="Ponsel LIFEVERSE">
+              <div className="phone-shell">
+                <div className="phone-side phone-side--left" /><div className="phone-side phone-side--right" />
+                <div className="phone-screen">
+                  <div className="phone-status"><span>21:42</span><span>5G&nbsp; ▰▰▰</span></div>
+                  {phoneTab === 'home' && (
+                    <div className="phone-home">
+                      <div className="phone-weather"><span>Senja District</span><strong>28°</strong><small>Berawan</small></div>
+                      <div className="phone-app-grid">
+                        <button onClick={() => setPhoneTab('map')}><i className="app-icon app-map">⌖</i><span>Peta</span></button>
+                        <button onClick={() => setPhoneTab('camera')}><i className="app-icon app-camera">●</i><span>Kamera</span></button>
+                        <button onClick={() => setPhoneTab('messages')}><i className="app-icon app-message">•••</i><span>Pesan</span></button>
+                        <button onClick={() => setPhoneTab('bank')}><i className="app-icon app-bank">RP</i><span>Dompet</span></button>
+                        <button onClick={() => setPhoneTab('jobs')}><i className="app-icon app-job">BR</i><span>Kerja</span></button>
+                      </div>
+                    </div>
+                  )}
+                  {phoneTab === 'map' && (
+                    <div className="phone-app-page">
+                      <div className="phone-app-title"><button onClick={() => setPhoneTab('home')}>‹</button><strong>Peta Kota</strong></div>
+                      <button
+                        className="full-map"
+                        onClick={(event) => {
+                          const bounds = event.currentTarget.getBoundingClientRect();
+                          setMapTarget({
+                            x: ((event.clientX - bounds.left) / bounds.width) * 100,
+                            y: ((event.clientY - bounds.top) / bounds.height) * 100,
+                          });
+                        }}
+                        aria-label="Pilih tujuan di peta"
+                      >
+                        <span className="map-grid" />
+                        <i className="map-target" style={{ left: `${mapTarget.x}%`, top: `${mapTarget.y}%` }} />
+                        <span className="map-you" />
+                      </button>
+                      <div className="map-route"><span>Tujuan dipilih</span><strong>{Math.round(mapTarget.x)}° {Math.round(mapTarget.y)}°</strong></div>
+                    </div>
+                  )}
+                  {phoneTab === 'camera' && (
+                    <div className="phone-app-page camera-page">
+                      <div className="phone-app-title"><button onClick={() => setPhoneTab('home')}>‹</button><strong>Kamera</strong></div>
+                      {cameraReady ? <video ref={videoRef} playsInline muted /> : (
+                        <div className="camera-preview"><button onClick={startCamera}>Aktifkan kamera</button>{cameraError && <small>{cameraError}</small>}</div>
+                      )}
+                    </div>
+                  )}
+                  {phoneTab === 'messages' && (
+                    <div className="phone-app-page">
+                      <div className="phone-app-title"><button onClick={() => setPhoneTab('home')}>‹</button><strong>Pesan</strong></div>
+                      <div className="message-thread">
+                        <strong>Bima Kurir</strong>
+                        <span>{sms}</span>
+                        <div className="message-input"><input aria-label="Pesan" defaultValue="" /><button onClick={() => setSms('Pesan terkirim: salam dari Aruna.')}>Kirim</button></div>
+                      </div>
+                    </div>
+                  )}
+                  {phoneTab === 'bank' && (
+                    <div className="phone-app-page">
+                      <div className="phone-app-title"><button onClick={() => setPhoneTab('home')}>‹</button><strong>Dompet</strong></div>
+                      <div className="bank-card"><span>Saldo tersedia</span><strong>Rp {money.toLocaleString('id-ID')}</strong></div>
+                      <div className="transfer-form">
+                        <input aria-label="Nominal transfer" type="number" value={transferAmount} onChange={(event) => setTransferAmount(event.target.value)} />
+                        <button onClick={() => updateMoney(-Math.min(money, Math.max(0, Number(transferAmount) || 0)))}>Transfer</button>
+                      </div>
+                    </div>
+                  )}
+                  {phoneTab === 'jobs' && (
+                    <div className="phone-app-page">
+                      <div className="phone-app-title"><button onClick={() => setPhoneTab('home')}>‹</button><strong>Lowongan Kerja</strong></div>
+                      <div className="job-list">
+                        <button onClick={() => updateMoney(85000)}><span><strong>Kurir Kota</strong><small>Paket · 15 menit</small></span><b>Rp85.000</b></button>
+                        <button onClick={() => updateMoney(65000)}><span><strong>Pramusaji</strong><small>Warung Senja · 12 menit</small></span><b>Rp65.000</b></button>
+                        <button onClick={() => updateMoney(120000)}><span><strong>Teknisi Bengkel</strong><small>Bengkel Jaya · 20 menit</small></span><b>Rp120.000</b></button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+              <button className="phone-close" onClick={closePhone}>×</button>
             </div>
+          )}
+
+          <div className="mobile-controls" aria-label={t.mobileControls}>
+            {!status.inVehicle && (
+              <div
+                className="joystick"
+                onPointerDown={(event) => {
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                  setJoystick(event);
+                }}
+                onPointerMove={(event) => {
+                  if (joystickRef.current?.pointerId === event.pointerId) setJoystick(event);
+                }}
+                onPointerUp={clearJoystick}
+                onPointerCancel={clearJoystick}
+                role="application"
+                aria-label={t.mobileControls}
+              >
+                <span className="joystick-knob" style={{ transform: `translate(${joystickPosition.x * 24}px, ${joystickPosition.y * 24}px)` }} />
+              </div>
+            )}
             <div className="touch-actions">
+              {status.inVehicle && (
+                <div className="vehicle-steering">
+                  <button
+                    onPointerDown={(event) => { event.currentTarget.setPointerCapture(event.pointerId); inputRef.current.x = 1; }}
+                    onPointerUp={() => { inputRef.current.x = 0; }}
+                    onPointerCancel={() => { inputRef.current.x = 0; }}
+                    aria-label="Belok kiri"
+                  >‹</button>
+                  <button
+                    onPointerDown={(event) => { event.currentTarget.setPointerCapture(event.pointerId); inputRef.current.x = -1; }}
+                    onPointerUp={() => { inputRef.current.x = 0; }}
+                    onPointerCancel={() => { inputRef.current.x = 0; }}
+                    aria-label="Belok kanan"
+                  >›</button>
+                </div>
+              )}
+              {status.inVehicle && (
+                <button
+                  className="touch-button touch-horn"
+                  onPointerDown={(event) => {
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyH' }));
+                  }}
+                >Klason</button>
+              )}
               <button
                 className={`touch-button touch-run ${status.running ? 'is-active' : ''}`}
                 onPointerDown={(event) => { event.currentTarget.setPointerCapture(event.pointerId); inputRef.current.running = true; }}

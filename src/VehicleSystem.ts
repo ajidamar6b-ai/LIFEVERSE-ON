@@ -8,7 +8,7 @@ export interface CityVehicle {
   name: string;
   root: THREE.Group;
   model: THREE.Group;
-  wheels: THREE.Group[];
+  wheels: THREE.Object3D[];
   speed: number;
   yaw: number;
   traffic: boolean;
@@ -197,7 +197,31 @@ export class VehicleSystem {
     const model = new THREE.Group();
     root.name = name;
     root.add(model);
-    const wheels = this.buildCarModel(model, index, taxi);
+    let wheels: THREE.Object3D[];
+    const vehicleTemplate = this.assets.glbModels.muscleCar ?? this.assets.glbModels.ferrari;
+    if (vehicleTemplate) {
+      const glbModel = vehicleTemplate.clone(true);
+      glbModel.name = 'Licensed local vehicle model';
+      glbModel.updateMatrixWorld(true);
+      const bounds = new THREE.Box3().setFromObject(glbModel);
+      const height = Math.max(bounds.getSize(new THREE.Vector3()).y, 0.01);
+      glbModel.scale.multiplyScalar(2.3 / height);
+      glbModel.traverse((object) => {
+        if (object instanceof THREE.Mesh) {
+          object.castShadow = true;
+          object.receiveShadow = true;
+        }
+      });
+      glbModel.rotation.y = Math.PI;
+      model.add(glbModel);
+      wheels = [];
+      for (const wheelName of ['wheel_FL', 'wheel_FR', 'wheel_RL', 'wheel_RRR', 'wheel_RR']) {
+        const wheel = glbModel.getObjectByName(wheelName);
+        if (wheel instanceof THREE.Object3D) wheels.push(wheel);
+      }
+    } else {
+      wheels = this.buildCarModel(model, index, taxi);
+    }
     let mixer: THREE.AnimationMixer | null = null;
     let driver: THREE.Object3D | null = null;
     if (traffic) {

@@ -13,6 +13,21 @@ const ASSET_PATHS = {
   character: '/assets/kenney/character-a.glb',
   chair: '/assets/kenney/chair.glb',
   sofa: '/assets/kenney/loungeSofa.glb',
+  muscleCar: '/assets/lifeverse/glb/ferrari.glb',
+  simpleHouse: '/assets/lifeverse/glb/casa_simples.glb',
+  twoStoryHouse: '/assets/lifeverse/glb/casa_sobrado.glb',
+  apartment: '/assets/lifeverse/glb/predio_apartamentos.glb',
+  tallBuilding: '/assets/lifeverse/glb/predio_alto.glb',
+  cornerShop: '/assets/lifeverse/glb/corner-shop.glb',
+  hotel: '/assets/lifeverse/glb/hotel.glb',
+  hospital: '/assets/lifeverse/glb/hospital.glb',
+  school: '/assets/lifeverse/glb/school.glb',
+  streetLamp: '/assets/lifeverse/glb/street-lamp.glb',
+  powerPole: '/assets/lifeverse/glb/power-pole.glb',
+  yellowIpe: '/assets/lifeverse/glb/ipe_amarelo.glb',
+  buriti: '/assets/lifeverse/glb/buriti.glb',
+  araucaria: '/assets/lifeverse/glb/araucaria.glb',
+  owl: '/assets/lifeverse/glb/owl.glb',
 } as const;
 
 const TEXTURE_ASSETS = {
@@ -39,6 +54,11 @@ export class GameScene {
   private readonly input: PlayerInput;
   private readonly onStatus: (status: PlayerStatus) => void;
   private readonly resizeObserver: ResizeObserver;
+  private worldElapsed = 0;
+  private rain: THREE.Points | null = null;
+  private audioContext: AudioContext | null = null;
+  private engineOscillator: OscillatorNode | null = null;
+  private engineGain: GainNode | null = null;
   private animationFrame = 0;
   private city: CityEnvironment | null = null;
   private npcs: NpcSystem | null = null;
@@ -59,6 +79,7 @@ export class GameScene {
   private dragging = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
+  private cameraYawOffset = 0;
   private paused = true;
   private indoors = false;
   private assetsReady = false;
@@ -126,6 +147,8 @@ export class GameScene {
     this.npcs?.dispose();
     this.vehicles?.dispose();
     this.city?.dispose();
+    this.engineOscillator?.stop();
+    void this.audioContext?.close();
     this.playerMixer?.stopAllAction();
     this.scene.environment = null;
     this.scene.background = null;
@@ -168,6 +191,14 @@ export class GameScene {
       if (!event.repeat) this.input.interact = true;
       return;
     }
+    if (event.code === 'KeyH' && !event.repeat) {
+      this.playHorn();
+      return;
+    }
+    if (event.code === 'KeyR' && !event.repeat) {
+      this.toggleRain();
+      return;
+    }
     this.keys.add(event.code);
     if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.code)) {
       event.preventDefault();
@@ -203,13 +234,88 @@ export class GameScene {
     const movementY = event.pointerType === 'mouse' ? event.movementY : event.clientY - this.lastPointerY;
     this.lastPointerX = event.clientX;
     this.lastPointerY = event.clientY;
-    this.yaw -= movementX * 0.004;
+    if (this.vehicles?.isDriving) this.cameraYawOffset -= movementX * 0.004;
+    else this.yaw -= movementX * 0.004;
     this.pitch = THREE.MathUtils.clamp(this.pitch + movementY * 0.003, -0.22, 0.72);
   };
 
   private readonly onPointerUp = (): void => {
     this.dragging = false;
   };
+
+  private ensureAudio(): AudioContext {
+    if (!this.audioContext) this.audioContext = new AudioContext();
+    if (this.audioContext.state === 'suspended') void this.audioContext.resume();
+    return this.audioContext;
+  }
+
+  private playHorn(): void {
+    const context = this.ensureAudio();
+    const gain = context.createGain();
+    const low = context.createOscillator();
+    const high = context.createOscillator();
+    low.type = 'square';
+    high.type = 'square';
+    low.frequency.value = 220;
+    high.frequency.value = 277;
+    gain.gain.setValueAtTime(0.0001, context.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.09, context.currentTime + 0.025);
+    gain.gain.exponentialRampToValueAtTime(0.0001, context.currentTime + 0.38);
+    low.connect(gain);
+    high.connect(gain);
+    gain.connect(context.destination);
+    low.start();
+    high.start();
+    low.stop(context.currentTime + 0.4);
+    high.stop(context.currentTime + 0.4);
+  }
+
+  private toggleRain(): void {
+    if (this.rain) {
+      this.scene.remove(this.rain);
+      this.rain.geometry.dispose();
+      const material = this.rain.material;
+      if (material instanceof THREE.Material) material.dispose();
+      this.rain = null;
+      this.scene.fog = new THREE.Fog('#b9cbc8', 320, 1080);
+      return;
+    }
+    const positions: number[] = [];
+    for (let index = 0; index < 2200; index += 1) {
+      positions.push(
+        (Math.random() - 0.5) * 260,
+        Math.random() * 90,
+        (Math.random() - 0.5) * 260,
+      );
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    const material = new THREE.PointsMaterial({
+      color: '#c9dddc',
+      size: 0.14,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    this.rain = new THREE.Points(geometry, material);
+    this.scene.add(this.rain);
+    this.scene.fog = new THREE.FogExp2('#9daead', 0.0022);
+  }
+
+  private updateRain(): void {
+    if (!this.rain) return;
+    const positions = this.rain.geometry.getAttribute('position') as THREE.BufferAttribute;
+    for (let index = 0; index < positions.count; index += 1) {
+      let y = positions.getY(index) - 0.62;
+      let z = positions.getZ(index) - 0.08;
+      if (y < 0) y = 90;
+      if (z < -130) z = 130;
+      positions.setY(index, y);
+      positions.setZ(index, z);
+    }
+    positions.needsUpdate = true;
+    this.rain.position.set(this.playerPosition.x, 0, this.playerPosition.z);
+  }
 
   private addSkyAndLighting(): void {
     this.scene.add(new THREE.HemisphereLight('#e4fff5', '#63705a', 2.1));
@@ -251,7 +357,15 @@ export class GameScene {
       });
       const [entries, sky, asphalt, pavement, grass, plaster, brick] = await Promise.all([
         Promise.all(
-          Object.entries(ASSET_PATHS).map(async ([name, path]) => [name, await loader.loadAsync(path)] as const),
+          Object.entries(ASSET_PATHS).map(async ([name, path]) => {
+            try {
+              return [name, await loader.loadAsync(path)] as const;
+            } catch (error) {
+              const detail = error instanceof Error ? error.message : String(error);
+              console.warn(`LIFEVERSE optional/core asset could not load: ${name} (${path})`, detail);
+              return [name, null] as const;
+            }
+          }),
         ),
         loadSky,
         loadPbr(TEXTURE_ASSETS.asphalt),
@@ -266,7 +380,15 @@ export class GameScene {
         return;
       }
       const gltfs = new Map(entries);
-      const character = gltfs.get('character');
+      let character = gltfs.get('character');
+      if (!character) {
+        try {
+          character = await loader.loadAsync('/assets/kenney/character-a.glb');
+          console.warn('LIFEVERSE: Soldier character unavailable; using the bundled Kenney fallback.');
+        } catch (fallbackError) {
+          console.error('LIFEVERSE: Character and character fallback assets could not be loaded.', fallbackError);
+        }
+      }
       const chair = gltfs.get('chair');
       const sofa = gltfs.get('sofa');
       if (!character || !chair || !sofa) {
@@ -276,6 +398,16 @@ export class GameScene {
       const assets: GameAssets = {
         character: character.scene,
         characterAnimations: character.animations,
+        glbModels: Object.fromEntries(
+          entries
+            .filter((entry): entry is readonly [string, Awaited<ReturnType<typeof loader.loadAsync>>] =>
+              entry[0] !== 'character'
+              && entry[0] !== 'chair'
+              && entry[0] !== 'sofa'
+              && entry[1] !== null,
+            )
+            .map(([name, gltf]) => [name, gltf.scene]),
+        ),
         sky,
         asphalt,
         pavement,
@@ -290,6 +422,7 @@ export class GameScene {
       this.scene.environment = sky;
       this.city = new CityEnvironment(this.scene, assets);
       this.city.build();
+      this.city.addGlbLandmarks();
       this.npcs = new NpcSystem(this.scene, assets.character, assets.characterAnimations, this.city.pedestrianRoutes);
       this.vehicles = new VehicleSystem(this.scene, assets, this.city);
       this.addPlayerModel(assets.character, assets.characterAnimations);
@@ -333,6 +466,7 @@ export class GameScene {
   private readonly animate = (): void => {
     if (this.disposed) return;
     const delta = Math.min(this.clock.getDelta(), 0.05);
+    this.worldElapsed += delta;
     if (!this.paused && this.assetsReady) {
       this.updatePlayer(delta);
       this.playerMixer?.update(delta);
@@ -344,6 +478,8 @@ export class GameScene {
         this.dialogueTime -= delta;
         if (this.dialogueTime <= 0) this.dialogueRole = null;
       }
+      this.city?.updateGlbLife(delta, this.worldElapsed);
+      this.updateRain();
       this.statusElapsed += delta;
       if (this.statusElapsed >= 0.12) {
         this.statusElapsed = 0;
@@ -413,7 +549,7 @@ export class GameScene {
       this.moveWithCollision(moveX, moveZ);
       this.player.rotation.y = THREE.MathUtils.lerp(
         this.player.rotation.y,
-        Math.atan2(moveX, moveZ),
+        Math.atan2(moveX, moveZ) + Math.PI,
         Math.min(delta * 12, 1),
       );
       this.playPlayerAnimation(running ? 'sprint' : 'walk', 0.18);
@@ -425,9 +561,20 @@ export class GameScene {
   }
 
   private updateVehicle(delta: number): void {
+    if (!this.engineOscillator) {
+      const context = this.ensureAudio();
+      this.engineGain = context.createGain();
+      this.engineOscillator = context.createOscillator();
+      this.engineOscillator.type = 'sawtooth';
+      this.engineOscillator.frequency.value = 45;
+      this.engineGain.gain.value = 0.0001;
+      this.engineOscillator.connect(this.engineGain);
+      this.engineGain.connect(context.destination);
+      this.engineOscillator.start();
+    }
     let steer = this.input.x;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) steer -= 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) steer += 1;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) steer += 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) steer -= 1;
     const throttle = Math.max(
       this.input.running ? 1 : 0,
       this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0,
@@ -443,7 +590,12 @@ export class GameScene {
     );
     const position = this.vehicles?.playerCarPosition;
     if (position) this.playerPosition.copy(position);
-    this.moving = Math.abs(this.vehicles?.playerSpeed ?? 0) > 0.1;
+    const speed = Math.abs(this.vehicles?.playerSpeed ?? 0);
+    this.moving = speed > 0.1;
+    if (this.audioContext && this.engineOscillator && this.engineGain) {
+      this.engineOscillator.frequency.setTargetAtTime(46 + speed * 7.5, this.audioContext.currentTime, 0.08);
+      this.engineGain.gain.setTargetAtTime(speed > 0.1 ? 0.018 : 0.008, this.audioContext.currentTime, 0.12);
+    }
     this.running = false;
     this.refreshPrompt();
   }
@@ -471,12 +623,16 @@ export class GameScene {
 
   private updateCamera(delta: number): void {
     const driving = this.vehicles?.isDriving ?? false;
+    const carYaw = this.vehicles?.playerCarYaw;
+    const cameraYaw = driving && carYaw !== null && carYaw !== undefined
+      ? carYaw + this.cameraYawOffset
+      : this.yaw;
     const distance = this.indoors ? 3.7 : driving ? 8.5 : 6.4;
     const horizontal = Math.cos(this.pitch) * distance;
     this.cameraPosition.set(
-      this.playerPosition.x + Math.sin(this.yaw) * horizontal,
+      this.playerPosition.x + Math.sin(cameraYaw) * horizontal,
       this.playerPosition.y + (driving ? 3 : 2.1) + Math.sin(this.pitch) * distance,
-      this.playerPosition.z + Math.cos(this.yaw) * horizontal,
+      this.playerPosition.z + Math.cos(cameraYaw) * horizontal,
     );
     this.camera.position.lerp(this.cameraPosition, Math.min(delta * 7, 1));
     this.cameraTarget.set(
@@ -530,6 +686,7 @@ export class GameScene {
       moving: this.moving,
       running: this.running,
       inVehicle: this.vehicles?.isDriving ?? false,
+      speed: this.vehicles?.playerSpeed ?? 0,
       position: { x: location.x, z: location.z },
       prompt: this.prompt,
       promptName: this.promptName,
@@ -561,10 +718,13 @@ export class GameScene {
       return;
     }
     if (this.vehicles?.isDriving) {
+      const exitYaw = this.vehicles.playerCarYaw;
       const position = this.vehicles.exit();
       if (position) {
         this.playerPosition.copy(position);
         this.player.visible = true;
+        if (exitYaw !== null) this.yaw = exitYaw;
+        this.cameraYawOffset = 0;
       }
       return;
     }
@@ -579,7 +739,12 @@ export class GameScene {
       const vehicle = this.vehicles?.nearestInteractable(this.playerPosition, 5.4);
       if (vehicle) {
         this.vehicles?.enter(vehicle);
+        this.input.x = 0;
+        this.input.z = 0;
+        this.input.running = false;
+        this.input.brake = false;
         this.yaw = this.vehicles?.playerCarYaw ?? this.yaw;
+        this.cameraYawOffset = 0;
         this.player.visible = false;
       }
     } else if (this.prompt === 'building') {
@@ -623,7 +788,15 @@ export class GameScene {
   }
 
   private playPlayerAnimation(name: string, fade: number): void {
-    const next = this.playerActions.get(name);
+    const normalizedName = name === 'sprint' ? 'run' : name;
+    const exact = this.playerActions.get(normalizedName);
+    const next = exact
+      ?? [...this.playerActions.entries()].find(([clipName]) =>
+        clipName.includes(normalizedName) || clipName.includes(name),
+      )?.[1]
+      ?? [...this.playerActions.entries()].find(([clipName]) =>
+        clipName.includes('idle') || clipName.includes('walk'),
+      )?.[1];
     if (!next || next === this.activePlayerAction) return;
     this.activePlayerAction?.fadeOut(fade);
     next.reset().fadeIn(fade).play();

@@ -48,6 +48,154 @@ export class CityEnvironment {
     this.buildInterior();
   }
 
+  addGlbLandmarks(): void {
+    const poleTemplate = this.assets.glbModels.powerPole;
+    const lampTemplate = this.assets.glbModels.streetLamp;
+    this.root.traverse((object) => {
+      if (object.name === 'procedural-street-pole-layer' && poleTemplate) object.visible = false;
+      if (object.name === 'procedural-street-lamp-layer' && lampTemplate) object.visible = false;
+    });
+
+    const landmarkNames: Array<[string, number, number, number]> = [
+      ['cornerShop', -310, -310, 0],
+      ['hotel', 310, -310, Math.PI],
+      ['hospital', 310, 310, -Math.PI / 2],
+      ['school', -310, 310, Math.PI / 2],
+      ['tallBuilding', -410, 210, 0],
+      ['apartment', 410, -210, Math.PI],
+    ];
+    for (const [name, x, z, yaw] of landmarkNames) {
+      const template = this.assets.glbModels[name];
+      if (!template) continue;
+      const model = template.clone(true);
+      this.fitGlb(model, name === 'school' || name === 'hospital' ? 18 : 15);
+      model.position.set(x, 0, z);
+      model.rotation.y = yaw;
+      model.traverse((object) => {
+        if (object instanceof THREE.Mesh) {
+          object.castShadow = true;
+          object.receiveShadow = true;
+        }
+      });
+      this.root.add(model);
+    }
+
+    const trees = ['yellowIpe', 'buriti', 'araucaria'];
+    for (let index = 0; index < 28; index += 1) {
+      const template = this.assets.glbModels[trees[index % trees.length]];
+      if (!template) continue;
+      const model = template.clone(true);
+      this.fitGlb(model, 7 + (index % 4) * 0.8);
+      const ring = 60 + (index % 5) * 72;
+      const angle = (index / 28) * Math.PI * 2;
+      model.position.set(Math.cos(angle) * ring, 0, Math.sin(angle) * ring);
+      model.rotation.y = angle + 0.4;
+      this.root.add(model);
+    }
+
+
+    const owlTemplate = this.assets.glbModels.owl;
+    if (owlTemplate) {
+      for (let index = 0; index < 8; index += 1) {
+        const owl = owlTemplate.clone(true);
+        this.fitGlb(owl, 1.15);
+        const angle = (index / 8) * Math.PI * 2;
+        owl.position.set(0 + Math.cos(angle) * (150 + index * 18), 18 + (index % 3) * 5, 80 + Math.sin(angle) * 100);
+        owl.rotation.y = angle + Math.PI;
+        owl.userData.birdAngle = angle;
+        owl.userData.birdRadius = 150 + index * 18;
+        owl.userData.birdHeight = 18 + (index % 3) * 5;
+        this.root.add(owl);
+      }
+    }
+
+    this.addGlbStreetProps(poleTemplate, lampTemplate);
+  }
+
+  updateGlbLife(delta: number, elapsed: number): void {
+    this.root.children.forEach((object) => {
+      if (typeof object.userData.birdAngle !== 'number') return;
+      object.userData.birdAngle += delta * 0.08;
+      const angle = object.userData.birdAngle;
+      const radius = object.userData.birdRadius as number;
+      object.position.set(Math.cos(angle) * radius, object.userData.birdHeight as number + Math.sin(elapsed * 1.7 + radius) * 2, 80 + Math.sin(angle) * radius);
+      object.rotation.y = angle + Math.PI;
+    });
+  }
+
+  private fitGlb(model: THREE.Object3D, targetHeight: number): void {
+    model.updateMatrixWorld(true);
+    const bounds = new THREE.Box3().setFromObject(model);
+    const size = bounds.getSize(new THREE.Vector3());
+    const height = Math.max(size.y, 0.01);
+    model.scale.multiplyScalar(targetHeight / height);
+    model.updateMatrixWorld(true);
+    const fitted = new THREE.Box3().setFromObject(model);
+    model.position.y -= fitted.min.y;
+  }
+
+  private addGlbStreetProps(
+    poleTemplate: THREE.Object3D | undefined,
+    lampTemplate: THREE.Object3D | undefined,
+  ): void {
+    if (!poleTemplate && !lampTemplate) return;
+
+    for (const line of ROAD_LINES) {
+      for (let distance = -450; distance <= 450; distance += 180) {
+        for (const side of [-1, 1]) {
+          if (poleTemplate) {
+            const pole = poleTemplate.clone(true);
+            this.fitGlb(pole, 5.2);
+            pole.position.set(line + side * SIDEWALK_OFFSET, 0, distance);
+            pole.traverse((object) => {
+              if (object instanceof THREE.Mesh) {
+                object.castShadow = true;
+                object.receiveShadow = true;
+              }
+            });
+            this.root.add(pole);
+
+            const crossPole = poleTemplate.clone(true);
+            this.fitGlb(crossPole, 5.2);
+            crossPole.position.set(distance, 0, line + side * SIDEWALK_OFFSET);
+            crossPole.traverse((object) => {
+              if (object instanceof THREE.Mesh) {
+                object.castShadow = true;
+                object.receiveShadow = true;
+              }
+            });
+            this.root.add(crossPole);
+          }
+
+          if (lampTemplate) {
+            const lamp = lampTemplate.clone(true);
+            this.fitGlb(lamp, 1.4);
+            lamp.position.set(line + side * SIDEWALK_OFFSET + side * 0.75, 4.95, distance);
+            lamp.traverse((object) => {
+              if (object instanceof THREE.Mesh) {
+                object.castShadow = true;
+                object.receiveShadow = true;
+              }
+            });
+            this.root.add(lamp);
+
+            const crossLamp = lampTemplate.clone(true);
+            this.fitGlb(crossLamp, 1.4);
+            crossLamp.position.set(distance, 4.95, line + side * SIDEWALK_OFFSET + side * 0.75);
+            crossLamp.rotation.y = Math.PI / 2;
+            crossLamp.traverse((object) => {
+              if (object instanceof THREE.Mesh) {
+                object.castShadow = true;
+                object.receiveShadow = true;
+              }
+            });
+            this.root.add(crossLamp);
+          }
+        }
+      }
+    }
+  }
+
   dispose(): void {
     const geometries = new Set<THREE.BufferGeometry>();
     const materials = new Set<THREE.Material>();
@@ -321,28 +469,33 @@ export class CityEnvironment {
       color: '#9a6249',
       roughness: 0.82,
     });
-    this.addInstanced(this.root, new THREE.BoxGeometry(1, 1, 1), roofMaterial, flatRoofTransforms);
-    this.addInstanced(
+    const flatRoofs = this.addInstanced(this.root, new THREE.BoxGeometry(1, 1, 1), roofMaterial, flatRoofTransforms);
+    if (flatRoofs) flatRoofs.name = 'procedural-roof-layer';
+    const houseRoofs = this.addInstanced(
       this.root,
       new THREE.ConeGeometry(1, 1, 4),
       roofMaterial,
       houseRoofTransforms,
     );
-    this.addInstanced(
+    if (houseRoofs) houseRoofs.name = 'procedural-roof-layer';
+    const tanks = this.addInstanced(
       this.root,
       new THREE.CylinderGeometry(0.62, 0.72, 1, 10),
       new THREE.MeshStandardMaterial({ color: '#aeb8b3', roughness: 0.7, metalness: 0.16 }),
       roofTankTransforms,
     );
-    this.addInstanced(
+    if (tanks) tanks.name = 'procedural-roof-layer';
+    const doors = this.addInstanced(
       this.root,
       new THREE.BoxGeometry(1, 1, 0.12),
       new THREE.MeshStandardMaterial({ color: '#50372c', roughness: 0.74 }),
       doorTransforms,
     );
+    if (doors) doors.name = 'procedural-door-layer';
     this.addWindowInstances(windowFrameTransforms, windowGlassTransforms);
     const awningMaterial = new THREE.MeshStandardMaterial({ color: '#c98255', roughness: 0.76 });
-    this.addInstanced(this.root, new THREE.BoxGeometry(1, 1, 1), awningMaterial, awningTransforms);
+    const awnings = this.addInstanced(this.root, new THREE.BoxGeometry(1, 1, 1), awningMaterial, awningTransforms);
+    if (awnings) awnings.name = 'procedural-awning-layer';
   }
 
   private addFacadeWindows(
@@ -390,12 +543,13 @@ export class CityEnvironment {
   }
 
   private addWindowInstances(frames: THREE.Matrix4[], glass: THREE.Matrix4[]): void {
-    this.addInstanced(
+    const windowFrames = this.addInstanced(
       this.root,
       new THREE.BoxGeometry(1, 1, 0.12),
       new THREE.MeshStandardMaterial({ color: '#8b9694', roughness: 0.48, metalness: 0.38 }),
       frames,
     );
+    if (windowFrames) windowFrames.name = 'procedural-window-layer';
     const glassMesh = this.addInstanced(
       this.root,
       new THREE.BoxGeometry(1, 1, 0.08),
@@ -407,6 +561,7 @@ export class CityEnvironment {
       }),
       glass,
     );
+    if (glassMesh) glassMesh.name = 'procedural-window-layer';
     if (glassMesh) {
       for (let index = 0; index < glassMesh.count; index += 1) {
         glassMesh.setColorAt(index, new THREE.Color(index % 5 === 0 ? '#a9bec0' : '#829da5'));
@@ -421,6 +576,7 @@ export class CityEnvironment {
     geometries.forEach((geometry) => geometry.dispose());
     if (!merged) throw new Error('Failed to combine city building geometry.');
     const buildings = new THREE.Mesh(merged, material);
+    buildings.name = 'procedural-building-layer';
     buildings.castShadow = true;
     buildings.receiveShadow = true;
     this.root.add(buildings);
@@ -430,14 +586,23 @@ export class CityEnvironment {
     const treePositions: Array<{ x: number; z: number; height: number; tint: THREE.Color }> = [];
     for (let blockX = 0; blockX < BLOCK_COUNT; blockX += 1) {
       for (let blockZ = 0; blockZ < BLOCK_COUNT; blockZ += 1) {
-        const x = (ROAD_LINES[blockX] + ROAD_LINES[blockX + 1]) / 2;
-        const z = (ROAD_LINES[blockZ] + ROAD_LINES[blockZ + 1]) / 2;
-        treePositions.push({
-          x,
-          z,
-          height: 7.5 + ((blockX * 3 + blockZ * 5) % 4) * 0.55,
-          tint: new THREE.Color(['#668653', '#78915c', '#7d8f56', '#587b58'][(blockX + blockZ) % 4]),
-        });
+        if ((blockX + blockZ) % 2 !== 0) continue;
+        const west = ROAD_LINES[blockX];
+        const east = ROAD_LINES[blockX + 1];
+        const north = ROAD_LINES[blockZ];
+        const south = ROAD_LINES[blockZ + 1];
+        const corners = [
+          [west + 28, north + 28],
+          [east - 28, south - 28],
+        ];
+        for (const [x, z] of corners) {
+          treePositions.push({
+            x,
+            z,
+            height: 6.8 + ((blockX * 3 + blockZ * 5) % 4) * 0.5,
+            tint: new THREE.Color(['#668653', '#78915c', '#7d8f56', '#587b58'][(blockX + blockZ) % 4]),
+          });
+        }
       }
     }
 
@@ -561,13 +726,14 @@ export class CityEnvironment {
         }
       }
     }
-    this.addInstanced(
+    const proceduralPoles = this.addInstanced(
       this.root,
       new THREE.CylinderGeometry(0.12, 0.16, 1, 8),
       new THREE.MeshStandardMaterial({ color: '#4c5550', roughness: 0.82, metalness: 0.34 }),
       poleTransforms,
     );
-    this.addInstanced(
+    if (proceduralPoles) proceduralPoles.name = 'procedural-street-pole-layer';
+    const proceduralLamps = this.addInstanced(
       this.root,
       new THREE.BoxGeometry(1, 1, 1),
       new THREE.MeshStandardMaterial({
@@ -578,6 +744,7 @@ export class CityEnvironment {
       }),
       lampTransforms,
     );
+    if (proceduralLamps) proceduralLamps.name = 'procedural-street-lamp-layer';
     this.addTrafficLight();
   }
 

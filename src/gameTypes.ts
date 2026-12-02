@@ -17,6 +17,7 @@ export interface PlayerStatus {
   moving: boolean;
   running: boolean;
   inVehicle: boolean;
+  speed: number;
   position: { x: number; z: number };
   prompt: PromptKind | null;
   promptName: string | null;
@@ -41,6 +42,7 @@ export interface PbrTextureSet {
 export interface GameAssets {
   character: Object3D;
   characterAnimations: AnimationClip[];
+  glbModels: Record<string, Object3D>;
   sky: Texture;
   asphalt: PbrTextureSet;
   pavement: PbrTextureSet;
