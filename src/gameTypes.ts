@@ -1,4 +1,4 @@
-import type { AnimationClip, Object3D, Vector3 } from 'three';
+import type { AnimationClip, Object3D, Texture, Vector3 } from 'three';
 
 export interface PlayerInput {
   x: number;
@@ -32,15 +32,21 @@ export interface BuildingDoor {
   position: Vector3;
 }
 
+export interface PbrTextureSet {
+  color: Texture;
+  normal: Texture;
+  roughness: Texture;
+}
+
 export interface GameAssets {
   character: Object3D;
   characterAnimations: AnimationClip[];
-  buildingA: Object3D;
-  buildingC: Object3D;
-  palmTree: Object3D;
-  oakTree: Object3D;
-  sedan: Object3D;
-  taxi: Object3D;
+  sky: Texture;
+  asphalt: PbrTextureSet;
+  pavement: PbrTextureSet;
+  grass: PbrTextureSet;
+  plaster: PbrTextureSet;
+  brick: PbrTextureSet;
   chair: Object3D;
   sofa: Object3D;
 }

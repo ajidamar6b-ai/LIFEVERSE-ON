@@ -43,6 +43,18 @@ const CITIZENS: Array<{ name: string; role: NpcRole; task: string }> = [
   { name: 'Eko', role: 'guard', task: 'berkeliling distrik' },
   { name: 'Rosa', role: 'worker', task: 'membeli makan siang' },
   { name: 'Hadi', role: 'mechanic', task: 'mengantar suku cadang' },
+  { name: 'Banyu', role: 'courier', task: 'mengambil pesanan' },
+  { name: 'Citra', role: 'student', task: 'mencari buku' },
+  { name: 'Damar', role: 'guard', task: 'memeriksa jalan' },
+  { name: 'Elsa', role: 'vendor', task: 'menyiapkan sarapan' },
+  { name: 'Galih', role: 'worker', task: 'membuka kios' },
+  { name: 'Hana', role: 'student', task: 'bertemu teman' },
+  { name: 'Ilham', role: 'mechanic', task: 'memeriksa kendaraan' },
+  { name: 'Jihan', role: 'vendor', task: 'melayani pelanggan' },
+  { name: 'Kiki', role: 'courier', task: 'mengantar paket' },
+  { name: 'Lestari', role: 'worker', task: 'merapikan toko' },
+  { name: 'Made', role: 'guard', task: 'berpatroli sore' },
+  { name: 'Nanda', role: 'student', task: 'pulang dari kampus' },
 ];
 
 export class NpcSystem {
@@ -58,7 +70,8 @@ export class NpcSystem {
     this.root.name = 'City residents';
     scene.add(this.root);
     CITIZENS.forEach((config, index) => {
-      const route = routes[index % routes.length].map((point) => point.clone());
+      const routeIndex = Math.round(index * (routes.length - 1) / (CITIZENS.length - 1));
+      const route = routes[routeIndex].map((point) => point.clone());
       const root = new THREE.Group();
       const model = cloneRig(this.characterTemplate);
       this.fitCharacter(model, 1.72);

@@ -180,8 +180,8 @@ function App() {
               <span
                 className="map-player"
                 style={{
-                  left: `${50 + Math.max(-44, Math.min(44, status.position.x / 110 * 44))}%`,
-                  top: `${50 + Math.max(-44, Math.min(44, status.position.z / 110 * 44))}%`,
+                  left: `${50 + Math.max(-44, Math.min(44, status.position.x / 540 * 44))}%`,
+                  top: `${50 + Math.max(-44, Math.min(44, status.position.z / 540 * 44))}%`,
                 }}
               ><i /></span>
               <span className="map-map-label">{t.district}</span>

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import { clone as cloneRig } from 'three/addons/utils/SkeletonUtils.js';
 import { CityEnvironment, CITY_LIMIT } from './CityEnvironment';
 import { NpcSystem } from './NpcSystem';
@@ -10,19 +11,23 @@ export type { PlayerInput, PlayerStatus } from './gameTypes';
 
 const ASSET_PATHS = {
   character: '/assets/kenney/character-a.glb',
-  buildingA: '/assets/kenney/building-a.glb',
-  buildingC: '/assets/kenney/building-c.glb',
-  palmTree: '/assets/kenney/tree-palm.glb',
-  oakTree: '/assets/kenney/tree-oak.glb',
-  sedan: '/assets/kenney/sedan.glb',
-  taxi: '/assets/kenney/taxi.glb',
   chair: '/assets/kenney/chair.glb',
   sofa: '/assets/kenney/loungeSofa.glb',
 } as const;
 
+const TEXTURE_ASSETS = {
+  asphalt: 'asphalt_03',
+  pavement: 'concrete_pavement',
+  grass: 'grass_ground',
+  plaster: 'beige_wall_001',
+  brick: 'brick_wall_005',
+} as const;
+
+const SKY_PATH = '/assets/polyhaven/kloofendal_48d_partly_cloudy_puresky_1k.hdr';
+
 export class GameScene {
   private readonly scene = new THREE.Scene();
-  private readonly camera = new THREE.PerspectiveCamera(62, 1, 0.1, 520);
+  private readonly camera = new THREE.PerspectiveCamera(62, 1, 0.1, 1500);
   private readonly renderer: THREE.WebGLRenderer;
   private readonly clock = new THREE.Clock();
   private readonly player = new THREE.Group();
@@ -30,16 +35,7 @@ export class GameScene {
   private readonly cameraTarget = new THREE.Vector3();
   private readonly cameraPosition = new THREE.Vector3();
   private readonly keys = new Set<string>();
-  private readonly sky = new THREE.Group();
-  private readonly clouds: THREE.Group[] = [];
-  private readonly sunLight = new THREE.DirectionalLight('#fff0ce', 3.2);
-  private readonly sun = new THREE.Mesh(
-    new THREE.SphereGeometry(4.5, 24, 16),
-    new THREE.MeshBasicMaterial({ color: '#fff0bd' }),
-  );
-  private readonly skyDay = new THREE.Color('#a9d8d0');
-  private readonly skyDusk = new THREE.Color('#d39175');
-  private readonly skyNight = new THREE.Color('#1a2c3b');
+  private readonly sunLight = new THREE.DirectionalLight('#fff0ce', 2.8);
   private readonly input: PlayerInput;
   private readonly onStatus: (status: PlayerStatus) => void;
   private readonly resizeObserver: ResizeObserver;
@@ -51,7 +47,8 @@ export class GameScene {
   private readonly playerActions = new Map<string, THREE.AnimationAction>();
   private activePlayerAction: THREE.AnimationAction | null = null;
   private statusElapsed = 1;
-  private skyTime = 0.9;
+  private skyTexture: THREE.Texture | null = null;
+  private readonly loadedTextures = new Set<THREE.Texture>();
   private stamina = 100;
   private moving = false;
   private running = false;
@@ -82,8 +79,8 @@ export class GameScene {
   ) {
     this.input = input;
     this.onStatus = onStatus;
-    this.scene.background = this.skyDay.clone();
-    this.scene.fog = new THREE.Fog(this.skyDay, 95, 360);
+    this.scene.background = new THREE.Color('#a9d8d0');
+    this.scene.fog = new THREE.Fog('#b9cbc8', 320, 1080);
     this.camera.position.set(0, 4, 10);
     this.cameraTarget.set(0, 1.4, 0);
 
@@ -130,6 +127,10 @@ export class GameScene {
     this.vehicles?.dispose();
     this.city?.dispose();
     this.playerMixer?.stopAllAction();
+    this.scene.environment = null;
+    this.scene.background = null;
+    this.loadedTextures.forEach((texture) => texture.dispose());
+    this.loadedTextures.clear();
     this.renderer.dispose();
     this.scene.traverse((object) => {
       if (!(object instanceof THREE.Mesh)) return;
@@ -214,68 +215,79 @@ export class GameScene {
     this.scene.add(new THREE.HemisphereLight('#e4fff5', '#63705a', 2.1));
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(1024, 1024);
-    this.sunLight.shadow.camera.left = -68;
-    this.sunLight.shadow.camera.right = 68;
-    this.sunLight.shadow.camera.top = 68;
-    this.sunLight.shadow.camera.bottom = -68;
-    this.scene.add(this.sunLight);
-    this.sun.position.set(55, 82, -96);
-    this.sky.add(this.sun);
-
-    const cloudMaterial = new THREE.MeshStandardMaterial({ color: '#f5f5ec', roughness: 1 });
-    for (let index = 0; index < 9; index += 1) {
-      const cloud = new THREE.Group();
-      const baseX = ((index * 37) % 190) - 95;
-      const baseZ = ((index * 61) % 180) - 90;
-      for (let puff = 0; puff < 5; puff += 1) {
-        const mesh = new THREE.Mesh(
-          new THREE.SphereGeometry(2.6 + (puff % 3) * 0.45, 10, 8),
-          cloudMaterial,
-        );
-        mesh.position.set(puff * 2.6 - 5, (puff % 2) * 1.2, (puff % 3) * 0.75);
-        cloud.add(mesh);
-      }
-      cloud.position.set(baseX, 26 + (index % 4) * 5, baseZ);
-      cloud.userData.speed = 0.7 + (index % 3) * 0.22;
-      this.sky.add(cloud);
-      this.clouds.push(cloud);
-    }
-    this.scene.add(this.sky);
+    this.sunLight.shadow.camera.left = -72;
+    this.sunLight.shadow.camera.right = 72;
+    this.sunLight.shadow.camera.top = 72;
+    this.sunLight.shadow.camera.bottom = -72;
+    this.sunLight.position.set(115, 165, 90);
+    this.scene.add(this.sunLight, this.sunLight.target);
   }
 
   private async loadAssets(): Promise<void> {
     const loader = new GLTFLoader();
     try {
-      const entries = await Promise.all(
-        Object.entries(ASSET_PATHS).map(async ([name, path]) => [name, await loader.loadAsync(path)] as const),
-      );
-      if (this.disposed) return;
+      const textureLoader = new THREE.TextureLoader();
+      const anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+      const loadTexture = async (path: string, color = false): Promise<THREE.Texture> => {
+        const texture = await textureLoader.loadAsync(path);
+        texture.anisotropy = anisotropy;
+        if (color) texture.colorSpace = THREE.SRGBColorSpace;
+        this.loadedTextures.add(texture);
+        return texture;
+      };
+      const loadPbr = async (asset: string) => {
+        const path = `/assets/polyhaven/${asset}`;
+        const [color, normal, roughness] = await Promise.all([
+          loadTexture(`${path}_diff_1k.jpg`, true),
+          loadTexture(`${path}_nor_gl_1k.jpg`),
+          loadTexture(`${path}_arm_1k.jpg`),
+        ]);
+        return { color, normal, roughness };
+      };
+      const loadSky = new RGBELoader().loadAsync(SKY_PATH).then((texture) => {
+        texture.mapping = THREE.EquirectangularReflectionMapping;
+        this.loadedTextures.add(texture);
+        return texture;
+      });
+      const [entries, sky, asphalt, pavement, grass, plaster, brick] = await Promise.all([
+        Promise.all(
+          Object.entries(ASSET_PATHS).map(async ([name, path]) => [name, await loader.loadAsync(path)] as const),
+        ),
+        loadSky,
+        loadPbr(TEXTURE_ASSETS.asphalt),
+        loadPbr(TEXTURE_ASSETS.pavement),
+        loadPbr(TEXTURE_ASSETS.grass),
+        loadPbr(TEXTURE_ASSETS.plaster),
+        loadPbr(TEXTURE_ASSETS.brick),
+      ]);
+      if (this.disposed) {
+        this.loadedTextures.forEach((texture) => texture.dispose());
+        this.loadedTextures.clear();
+        return;
+      }
       const gltfs = new Map(entries);
       const character = gltfs.get('character');
-      const buildingA = gltfs.get('buildingA');
-      const buildingC = gltfs.get('buildingC');
-      const palmTree = gltfs.get('palmTree');
-      const oakTree = gltfs.get('oakTree');
-      const sedan = gltfs.get('sedan');
-      const taxi = gltfs.get('taxi');
       const chair = gltfs.get('chair');
       const sofa = gltfs.get('sofa');
-      if (!character || !buildingA || !buildingC || !palmTree || !oakTree || !sedan || !taxi || !chair || !sofa) {
+      if (!character || !chair || !sofa) {
         throw new Error('One or more bundled LIFEVERSE models could not be loaded.');
       }
 
       const assets: GameAssets = {
         character: character.scene,
         characterAnimations: character.animations,
-        buildingA: buildingA.scene,
-        buildingC: buildingC.scene,
-        palmTree: palmTree.scene,
-        oakTree: oakTree.scene,
-        sedan: sedan.scene,
-        taxi: taxi.scene,
+        sky,
+        asphalt,
+        pavement,
+        grass,
+        plaster,
+        brick,
         chair: chair.scene,
         sofa: sofa.scene,
       };
+      this.skyTexture = sky;
+      this.scene.background = sky;
+      this.scene.environment = sky;
       this.city = new CityEnvironment(this.scene, assets);
       this.city.build();
       this.npcs = new NpcSystem(this.scene, assets.character, assets.characterAnimations, this.city.pedestrianRoutes);
@@ -322,7 +334,6 @@ export class GameScene {
     if (this.disposed) return;
     const delta = Math.min(this.clock.getDelta(), 0.05);
     if (!this.paused && this.assetsReady) {
-      if (!this.indoors) this.updateSky(delta);
       this.updatePlayer(delta);
       this.playerMixer?.update(delta);
       if (!this.indoors) {
@@ -342,23 +353,6 @@ export class GameScene {
     this.renderer.render(this.scene, this.camera);
     this.animationFrame = requestAnimationFrame(this.animate);
   };
-
-  private updateSky(delta: number): void {
-    this.skyTime = (this.skyTime + delta * 0.0015) % (Math.PI * 2);
-    const height = Math.sin(this.skyTime);
-    this.sun.position.set(Math.cos(this.skyTime) * 125, height * 115, -70);
-    this.sunLight.position.copy(this.sun.position);
-    this.sunLight.intensity = 0.45 + Math.max(0, height) * 2.8;
-    const skyTarget = height < 0.12
-      ? this.skyNight.clone().lerp(this.skyDusk, THREE.MathUtils.clamp((height + 0.24) / 0.36, 0, 1))
-      : this.skyDusk.clone().lerp(this.skyDay, THREE.MathUtils.clamp((height - 0.12) / 0.4, 0, 1));
-    (this.scene.background as THREE.Color).lerp(skyTarget, delta * 0.12);
-    if (this.scene.fog instanceof THREE.Fog) this.scene.fog.color.copy(this.scene.background as THREE.Color);
-    for (const cloud of this.clouds) {
-      cloud.position.x += delta * Number(cloud.userData.speed);
-      if (cloud.position.x > 130) cloud.position.x = -130;
-    }
-  }
 
   private updatePlayer(delta: number): void {
     if (this.input.interact) {
@@ -491,6 +485,14 @@ export class GameScene {
       this.playerPosition.z,
     );
     this.camera.lookAt(this.cameraTarget);
+    if (!this.indoors) {
+      this.sunLight.position.set(
+        this.playerPosition.x + 115,
+        this.playerPosition.y + 165,
+        this.playerPosition.z + 90,
+      );
+      this.sunLight.target.position.set(this.playerPosition.x, 0, this.playerPosition.z);
+    }
   }
 
   private refreshPrompt(): void {
@@ -577,6 +579,7 @@ export class GameScene {
       const vehicle = this.vehicles?.nearestInteractable(this.playerPosition, 5.4);
       if (vehicle) {
         this.vehicles?.enter(vehicle);
+        this.yaw = this.vehicles?.playerCarYaw ?? this.yaw;
         this.player.visible = false;
       }
     } else if (this.prompt === 'building') {
@@ -594,7 +597,6 @@ export class GameScene {
     this.city.interior.visible = true;
     if (this.npcs) this.npcs.root.visible = false;
     if (this.vehicles) this.vehicles.root.visible = false;
-    this.sky.visible = false;
     this.scene.background = new THREE.Color('#d9c8a9');
     this.scene.fog = null;
     this.playerPosition.set(0, 0, 0);
@@ -612,9 +614,8 @@ export class GameScene {
     this.city.interior.visible = false;
     if (this.npcs) this.npcs.root.visible = true;
     if (this.vehicles) this.vehicles.root.visible = true;
-    this.sky.visible = true;
-    this.scene.background = this.skyDay.clone();
-    this.scene.fog = new THREE.Fog(this.skyDay, 95, 360);
+    this.scene.background = this.skyTexture ?? new THREE.Color('#a9d8d0');
+    this.scene.fog = new THREE.Fog('#b9cbc8', 320, 1080);
     this.playerPosition.copy(this.returnPosition);
     this.player.position.copy(this.playerPosition);
     this.prompt = null;
