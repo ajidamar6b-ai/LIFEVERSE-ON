@@ -81,15 +81,38 @@ export class NpcSystem {
   ) {
     this.root.name = 'City residents';
     scene.add(this.root);
+    const routeOrder = routes
+      .map((route, index) => ({
+        index,
+        distance: Math.min(...route.map((point) => Math.hypot(point.x, point.z))),
+      }))
+      .sort((first, second) => first.distance - second.distance)
+      .map(({ index }) => index);
+    const nearbyRouteCount = Math.min(20, routeOrder.length);
+    const nearbyRoutes = routeOrder.slice(0, nearbyRouteCount);
+    const outerRoutes = routeOrder.slice(nearbyRouteCount);
     CITIZENS.forEach((config, index) => {
-      const routeIndex = Math.round(index * (routes.length - 1) / (CITIZENS.length - 1));
+      const routeIndex = index < nearbyRouteCount
+        ? nearbyRoutes[index]
+        : outerRoutes[Math.floor(
+          ((index - nearbyRouteCount) * (outerRoutes.length - 1))
+          / Math.max(CITIZENS.length - nearbyRouteCount - 1, 1),
+        )] ?? routeOrder[index % routeOrder.length];
       const route = routes[routeIndex].map((point) => point.clone());
+      const startWaypoint = route.reduce(
+        (nearest, point, pointIndex) =>
+          Math.hypot(point.x - 9, point.z - 17)
+            < Math.hypot(route[nearest].x - 9, route[nearest].z - 17)
+            ? pointIndex
+            : nearest,
+        0,
+      );
       const root = new THREE.Group();
       const model = cloneRig(this.characterTemplate);
       this.fitCharacter(model, 1.72);
       this.tint(model, index);
       root.add(model);
-      root.position.copy(route[index % route.length]);
+      root.position.copy(route[startWaypoint]);
       root.rotation.y = Math.PI;
       this.root.add(root);
 
@@ -105,7 +128,7 @@ export class NpcSystem {
         actions,
         currentAction: null,
         route,
-        waypoint: (index + 1) % route.length,
+        waypoint: (startWaypoint + 1) % route.length,
         waitTime: (index % 5) * 0.6,
         workTime: (index % 4) * 1.3,
         working,

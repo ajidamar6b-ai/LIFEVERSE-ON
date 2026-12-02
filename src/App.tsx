@@ -10,7 +10,7 @@ const initialStatus: PlayerStatus = {
   running: false,
   inVehicle: false,
   speed: 0,
-  position: { x: 0, z: 8 },
+  position: { x: 9, z: 17 },
   prompt: null,
   promptName: null,
   dialogueRole: null,
@@ -167,8 +167,6 @@ function App() {
     inputRef.current.z = 0;
   };
 
-  const statusValue = (kind: 'health' | 'stamina' | 'hunger' | 'thirst') =>
-    kind === 'stamina' ? status.stamina : kind === 'health' ? 100 : kind === 'hunger' ? 82 : 76;
   const promptText = status.prompt ? ({
     npc: t.promptNpc,
     vehicle: t.promptVehicle,
@@ -192,8 +190,7 @@ function App() {
       {isPlaying && (
         <>
           <div className="world-wash" aria-hidden="true" />
-          <header className="top-bar">
-            <div className="location"><span className="location-dot" /><span>{status.buildingName ? `${t.inside}: ${status.buildingName}` : t.district}</span><span className="location-divider">/</span><span>{t.city}</span></div>
+          <div className="top-bar">
             <div className="top-actions">
               <button className="money-chip" onClick={() => openPhoneTab('bank')}><span>RP</span><strong>{money.toLocaleString('id-ID')}</strong></button>
               <button className="phone-button" onClick={() => openPhoneTab('home')} aria-label="Buka HP" title="HP">▰</button>
@@ -201,36 +198,7 @@ function App() {
                 <span className="pause-glyph"><i /><i /></span>
               </button>
             </div>
-          </header>
-
-          <section className="hud" aria-label="Player status">
-            <div className="player-card">
-              <div className="avatar-badge">A</div>
-              <div className="player-details"><strong>Aruna Putri</strong><span><i className="online-dot" /> {t.status}</span></div>
-            </div>
-            <div className="status-list">
-              {(['health'] as const).map((kind) => (
-                <div className={`status-item status-${kind}`} key={kind}>
-                  <span className="status-icon">{kind === 'health' ? '♥' : kind === 'stamina' ? 'ϟ' : kind === 'hunger' ? '◇' : '◉'}</span>
-                  <div className="status-content"><span>{t[kind]}</span><div className="meter"><i style={{ width: `${statusValue(kind)}%` }} /></div></div>
-                </div>
-              ))}
-            </div>
-          </section>
-
-          {status.inVehicle && (
-            <div className="vehicle-speedometer" aria-label="Kecepatan kendaraan">
-              <div className="speedometer-dial">
-                <span className="speedometer-ticks" aria-hidden="true" />
-                <strong>{Math.round(Math.abs(status.speed) * 7.2)}</strong>
-                <small>KM/H</small>
-              </div>
-              <div className="speedometer-meta">
-                <span>{status.speed < -0.2 ? 'R' : status.speed > 0.2 ? 'D' : 'N'}</span>
-                <div><i className={status.moving ? 'is-moving' : ''} /> <small>{status.moving ? 'DRIVE' : 'IDLE'}</small></div>
-              </div>
-            </div>
-          )}
+          </div>
 
           <div className="minimap-card">
             <div className="map-label">{t.minimap}<span>{t.north} ↑</span></div>
@@ -252,13 +220,6 @@ function App() {
               <span className="map-map-label">{t.district}</span>
             </button>
           </div>
-
-          <div className="objective-card">
-            <span className="objective-kicker">{t.explore}</span>
-            <span className="objective-copy">{t.exploreHint}</span>
-          </div>
-
-          <div className="control-hint">{t.controls}</div>
 
           {status.assetLoading && <div className="asset-notice">{t.loadingAssets}</div>}
           {status.assetError && <div className="asset-notice asset-notice--error"><strong>{t.assetErrorTitle}</strong><span>{status.assetError}</span></div>}

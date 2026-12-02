@@ -50,7 +50,7 @@ button:focus-visible { outline: 2px solid #e8ad72; outline-offset: 4px; }
 
 .brand-mark { display: flex; align-items: center; gap: 10px; font-family: 'Manrope', sans-serif; font-size: 13px; font-weight: 800; letter-spacing: .19em; }
 .brand-symbol { display: grid; width: 30px; height: 30px; place-items: center; border: 1px solid rgba(236, 192, 137, .65); border-radius: 50%; color: #e8bc83; font-family: 'Manrope', sans-serif; font-size: 15px; font-weight: 600; letter-spacing: -.08em; }
-.top-bar { position: absolute; z-index: 2; top: 0; left: 0; display: flex; width: 100%; align-items: center; justify-content: space-between; padding: 27px 38px; }
+.top-bar { position: absolute; z-index: 2; top: 0; right: 0; display: flex; align-items: center; justify-content: flex-end; padding: 20px 24px; }
 .location { display: flex; align-items: center; gap: 9px; color: rgba(248, 247, 239, .84); font-size: 12px; letter-spacing: .045em; }
 .location-dot, .online-dot { width: 6px; height: 6px; border-radius: 50%; background: #dfab70; }
 .location-divider { color: rgba(255,255,255,.35); }
@@ -80,10 +80,10 @@ button:focus-visible { outline: 2px solid #e8ad72; outline-offset: 4px; }
 .status-thirst .meter i { background: #83bec0; }
 .status-list .status-item:not(.status-health) { display: none; }
 
-.minimap-card { position: absolute; z-index: 1; top: 103px; right: 38px; width: 198px; padding: 11px; border: 1px solid rgba(255,255,255,.13); border-top: 2px solid rgba(226,180,123,.68); border-radius: 11px; background: linear-gradient(155deg, rgba(20,33,31,.78), rgba(20,33,31,.48)); box-shadow: 0 12px 32px rgba(5,14,13,.16); backdrop-filter: blur(15px); }
-.map-label { display: flex; justify-content: space-between; padding: 0 1px 8px; color: rgba(247,244,232,.84); font-size: 8px; letter-spacing: .15em; }
+.minimap-card { position: absolute; z-index: 1; top: 84px; right: 24px; width: 150px; aspect-ratio: 1; padding: 6px; border: 1px solid rgba(255,255,255,.28); border-radius: 50%; background: rgba(20,33,31,.78); box-shadow: 0 12px 32px rgba(5,14,13,.24); backdrop-filter: blur(12px); }
+.map-label { position: absolute; z-index: 2; top: 9px; left: 0; display: flex; width: 100%; justify-content: center; gap: 5px; color: rgba(247,244,232,.92); font-size: 7px; letter-spacing: .1em; pointer-events: none; }
 .map-label span { color: rgba(247,244,232,.55); font-size: 7px; }
-.mini-map { position: relative; height: 132px; overflow: hidden; border-radius: 5px; background-color: #687863; background-image: repeating-linear-gradient(90deg, transparent 0 9%, rgba(194,197,162,.28) 9.2% 10.2%, transparent 10.4% 20%), repeating-linear-gradient(0deg, transparent 0 9%, rgba(194,197,162,.28) 9.2% 10.2%, transparent 10.4% 20%), linear-gradient(35deg, transparent 47%, rgba(194,197,162,.12) 48%, rgba(194,197,162,.12) 52%, transparent 53%); }
+.mini-map { position: relative; display: block; width: 100%; height: 100%; overflow: hidden; border: 0; border-radius: 50%; padding: 0; background-color: #687863; background-image: repeating-linear-gradient(90deg, transparent 0 9%, rgba(194,197,162,.28) 9.2% 10.2%, transparent 10.4% 20%), repeating-linear-gradient(0deg, transparent 0 9%, rgba(194,197,162,.28) 9.2% 10.2%, transparent 10.4% 20%), linear-gradient(35deg, transparent 47%, rgba(194,197,162,.12) 48%, rgba(194,197,162,.12) 52%, transparent 53%); cursor: pointer; }
 .map-road { position: absolute; z-index: 1; background: #c1bba4; box-shadow: 0 0 0 2px rgba(89,96,79,.16); }
 .map-road--vertical { top: 0; left: 48%; width: 15px; height: 100%; }
 .map-road--horizontal { top: 46%; left: 0; width: 100%; height: 13px; }
@@ -91,7 +91,7 @@ button:focus-visible { outline: 2px solid #e8ad72; outline-offset: 4px; }
 .map-block--one { top: 12px; left: 18px; }.map-block--two { top: 12px; right: 18px; }.map-block--three { bottom: 12px; left: 18px; }.map-block--four { right: 18px; bottom: 12px; }
 .map-player { position: absolute; z-index: 2; top: 56%; left: 44%; display: grid; width: 18px; height: 18px; transform: translate(-50%, -50%); place-items: center; border-radius: 50%; background: rgba(237,185,119,.3); }
 .map-player i { width: 7px; height: 7px; border: 2px solid #ffdfa8; border-radius: 50%; background: #bd7554; box-shadow: 0 0 10px #f7c188; }
-.map-map-label { position: absolute; right: 5px; bottom: 4px; color: rgba(255,255,255,.72); font-size: 7px; text-shadow: 0 1px 3px #34423a; }
+.map-map-label { position: absolute; right: 17px; bottom: 15px; color: rgba(255,255,255,.72); font-size: 6px; text-shadow: 0 1px 3px #34423a; }
 
 .objective-card { position: absolute; z-index: 1; bottom: 78px; left: 38px; display: grid; max-width: 250px; gap: 6px; padding: 12px 15px; border-left: 2px solid #e3b17c; background: linear-gradient(90deg, rgba(15,27,25,.64), transparent); }
 .objective-kicker { font-family: 'Manrope', sans-serif; font-size: 11px; font-weight: 700; }
@@ -200,46 +200,6 @@ h1, h2 { margin: 19px 0 13px; font-family: 'Manrope', sans-serif; font-size: cla
 .vehicle-steering { display: grid; grid-template-columns: 48px 48px; gap: 6px; align-self: end; margin-right: 2px; }
 .vehicle-steering button { width: 48px; height: 48px; border: 1px solid rgba(255,255,255,.3); border-radius: 50%; color: white; background: rgba(21,35,32,.72); font-size: 25px; }
 .touch-horn { width: 52px; height: 52px; font-size: 8px; }
-.vehicle-speedometer {
-  position: absolute;
-  z-index: 2;
-  right: 38px;
-  bottom: 78px;
-  display: flex;
-  width: 158px;
-  height: 82px;
-  align-items: center;
-  gap: 9px;
-  padding: 8px 10px;
-  border: 1px solid rgba(255,255,255,.16);
-  border-right: 3px solid rgba(226,180,123,.78);
-  border-radius: 12px 5px 5px 12px;
-  background: linear-gradient(135deg, rgba(13,25,24,.82), rgba(13,25,24,.52));
-  box-shadow: 0 10px 28px rgba(4,12,11,.22);
-  backdrop-filter: blur(12px);
-}
-.speedometer-dial {
-  position: relative;
-  display: grid;
-  width: 66px;
-  height: 66px;
-  flex: 0 0 66px;
-  place-content: center;
-  border: 1px solid rgba(226,180,123,.42);
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(226,180,123,.12) 0 42%, rgba(255,255,255,.04) 43% 58%, transparent 59%);
-  text-align: center;
-}
-.speedometer-dial strong { font-family: 'Manrope', sans-serif; font-size: 23px; line-height: 1; }
-.speedometer-dial small { margin-top: 4px; color: rgba(245,242,230,.58); font-size: 7px; letter-spacing: .12em; }
-.speedometer-ticks { position: absolute; inset: 4px; border: 2px dotted rgba(255,255,255,.18); border-radius: 50%; }
-.speedometer-meta { display: grid; gap: 8px; }
-.speedometer-meta > span { display: grid; width: 31px; height: 31px; place-items: center; border: 1px solid rgba(226,180,123,.5); border-radius: 50%; color: #efc78e; font-family: 'Manrope', sans-serif; font-size: 13px; font-weight: 800; }
-.speedometer-meta div { display: flex; align-items: center; gap: 5px; }
-.speedometer-meta i { width: 5px; height: 5px; border-radius: 50%; background: #7f9d91; }
-.speedometer-meta i.is-moving { background: #e9b77a; box-shadow: 0 0 8px rgba(233,183,122,.72); }
-.speedometer-meta small { color: rgba(245,242,230,.55); font-size: 6px; letter-spacing: .12em; }
-
 @media (max-width: 700px) {
   .top-actions { gap: 5px; }
   .money-chip { height: 38px; padding: 0 9px; }
@@ -256,20 +216,9 @@ h1, h2 { margin: 19px 0 13px; font-family: 'Manrope', sans-serif; font-size: cla
   .top-bar { padding: 18px 17px; }
   .top-bar .brand-mark { font-size: 10px; gap: 7px; }
   .top-bar .brand-symbol { width: 25px; height: 25px; font-size: 12px; }
-  .location { position: absolute; top: 62px; left: 18px; gap: 6px; font-size: 9px; }
   .pause-button { width: 38px; height: 38px; }
-  .hud { top: 94px; left: 14px; width: 177px; padding: 10px 11px; }
-  .vehicle-speedometer { right: 14px; bottom: 112px; width: 142px; height: 72px; }
-  .speedometer-dial { width: 58px; height: 58px; flex-basis: 58px; }
-  .speedometer-dial strong { font-size: 20px; }
-  .player-card { gap: 8px; padding-bottom: 9px; }
-  .avatar-badge { width: 29px; height: 29px; font-size: 11px; }
-  .player-details strong { font-size: 10px; }
-  .player-details span { font-size: 7px; }
-  .status-list { gap: 8px; padding-top: 9px; }
-  .status-content { font-size: 8px; }
-  .minimap-card { top: 94px; right: 14px; width: 132px; padding: 7px; }
-  .mini-map { height: 92px; }
+  .minimap-card { top: 74px; right: 14px; width: 112px; padding: 5px; }
+  .mini-map { width: 100%; height: 100%; }
   .map-block { width: 21px; height: 19px; }
   .map-block--one, .map-block--three { left: 9px; }
   .map-block--two, .map-block--four { right: 9px; }
@@ -277,21 +226,16 @@ h1, h2 { margin: 19px 0 13px; font-family: 'Manrope', sans-serif; font-size: cla
   .map-block--three, .map-block--four { bottom: 8px; }
   .map-road--vertical { width: 10px; }
   .map-road--horizontal { height: 9px; }
-  .map-label { font-size: 7px; }
-  .map-label span { font-size: 6px; }
-  .objective-card { bottom: 112px; left: 16px; max-width: 205px; padding: 9px 11px; }
-  .objective-kicker { font-size: 10px; }
-  .objective-copy { font-size: 9px; }
-  .control-hint { display: none; }
+  .map-label { top: 7px; font-size: 6px; }
   .mobile-controls { position: absolute; z-index: 2; right: 20px; bottom: 21px; left: 20px; display: flex; align-items: flex-end; justify-content: space-between; pointer-events: none; }
   .joystick { position: relative; display: grid; width: 108px; height: 108px; place-items: center; border: 1px solid rgba(255,255,255,.24); border-radius: 50%; background: rgba(21,35,32,.38); pointer-events: auto; touch-action: none; }
   .joystick::before { position: absolute; width: 68px; height: 68px; border: 1px solid rgba(255,255,255,.1); border-radius: 50%; content: ''; }
   .joystick-knob { z-index: 1; width: 43px; height: 43px; border: 1px solid rgba(255,255,255,.38); border-radius: 50%; background: rgba(226,180,123,.57); box-shadow: 0 2px 8px rgba(0,0,0,.25); }
   .touch-actions { display: flex; align-items: flex-end; gap: 9px; pointer-events: auto; }
-  .touch-button { display: grid; width: 58px; height: 58px; place-items: center; border: 1px solid rgba(255,255,255,.3); border-radius: 50%; color: #fff7e8; background: rgba(21,35,32,.62); font-size: 10px; backdrop-filter: blur(6px); touch-action: none; }
+  .touch-button { display: grid; width: 48px; height: 48px; place-items: center; border: 1px solid rgba(255,255,255,.3); border-radius: 50%; color: #fff7e8; background: rgba(21,35,32,.62); font-size: 9px; backdrop-filter: blur(6px); touch-action: none; }
   .touch-button:active, .touch-button.is-active { color: #1d2927; background: #e2b47b; }
-  .touch-jump { width: 68px; height: 68px; margin-bottom: 24px; }
-  .touch-interact { width: 52px; height: 52px; margin-bottom: 4px; font-size: 9px; }
+  .touch-jump { width: 58px; height: 58px; margin-bottom: 18px; }
+  .touch-interact { width: 46px; height: 46px; margin-bottom: 4px; font-size: 8px; }
   .interaction-prompt { right: auto; bottom: 145px; left: 50%; max-width: calc(100vw - 24px); padding: 8px; transform: translateX(-50%); }
   .interaction-key, .interaction-prompt button { display: none; }
   .interaction-prompt strong { font-size: 10px; }
@@ -353,20 +297,18 @@ h1, h2 { margin: 19px 0 13px; font-family: 'Manrope', sans-serif; font-size: cla
   .top-bar { padding: 10px 18px; }
   .location { position: static; gap: 6px; font-size: 8px; }
   .hud { top: 61px; left: 12px; width: 158px; padding: 8px 9px; }
-  .vehicle-speedometer { right: 12px; bottom: 98px; transform: scale(.82); transform-origin: right bottom; }
   .player-card { gap: 7px; padding-bottom: 7px; }
   .avatar-badge { width: 26px; height: 26px; }
   .status-list { gap: 6px; padding-top: 7px; }
-  .minimap-card { top: 61px; right: 12px; width: 126px; }
-  .mini-map { height: 82px; }
-  .objective-card { display: none; }
+  .minimap-card { top: 48px; right: 12px; width: 104px; padding: 4px; }
+  .mini-map { width: 100%; height: 100%; }
   .mobile-controls { right: 14px; bottom: max(10px, env(safe-area-inset-bottom)); left: 14px; }
   .joystick { width: 86px; height: 86px; }
   .joystick::before { width: 56px; height: 56px; }
   .joystick-knob { width: 36px; height: 36px; }
   .touch-actions { gap: 7px; }
-  .touch-button { width: 52px; height: 52px; font-size: 9px; }
-  .touch-jump { width: 58px; height: 58px; margin-bottom: 10px; }
+  .touch-button { width: 44px; height: 44px; font-size: 8px; }
+  .touch-jump { width: 52px; height: 52px; margin-bottom: 10px; }
   .touch-interact { width: 47px; height: 47px; margin-bottom: 1px; }
   .interaction-prompt { right: auto; bottom: 105px; left: 50%; transform: translateX(-50%); }
   .dialogue-card { right: 12px; bottom: 104px; width: min(230px, calc(100vw - 250px)); }

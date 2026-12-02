@@ -6,7 +6,7 @@ const BLOCK_COUNT = 10;
 const BLOCK_SIZE = 100;
 const ROAD_WIDTH = 14;
 const SIDEWALK_WIDTH = 4;
-const SIDEWALK_OFFSET = 10.4;
+const SIDEWALK_OFFSET = ROAD_WIDTH / 2 + SIDEWALK_WIDTH / 2;
 const CITY_SIZE = BLOCK_COUNT * BLOCK_SIZE + ROAD_WIDTH * 4;
 const ROAD_LINES = Array.from(
   { length: BLOCK_COUNT + 1 },
@@ -49,13 +49,6 @@ export class CityEnvironment {
   }
 
   addGlbLandmarks(): void {
-    const poleTemplate = this.assets.glbModels.powerPole;
-    const lampTemplate = this.assets.glbModels.streetLamp;
-    this.root.traverse((object) => {
-      if (object.name === 'procedural-street-pole-layer' && poleTemplate) object.visible = false;
-      if (object.name === 'procedural-street-lamp-layer' && lampTemplate) object.visible = false;
-    });
-
     const landmarkNames: Array<[string, number, number, number]> = [
       ['cornerShop', -310, -310, 0],
       ['hotel', 310, -310, Math.PI],
@@ -80,20 +73,6 @@ export class CityEnvironment {
       this.root.add(model);
     }
 
-    const trees = ['yellowIpe', 'buriti', 'araucaria'];
-    for (let index = 0; index < 28; index += 1) {
-      const template = this.assets.glbModels[trees[index % trees.length]];
-      if (!template) continue;
-      const model = template.clone(true);
-      this.fitGlb(model, 7 + (index % 4) * 0.8);
-      const ring = 60 + (index % 5) * 72;
-      const angle = (index / 28) * Math.PI * 2;
-      model.position.set(Math.cos(angle) * ring, 0, Math.sin(angle) * ring);
-      model.rotation.y = angle + 0.4;
-      this.root.add(model);
-    }
-
-
     const owlTemplate = this.assets.glbModels.owl;
     if (owlTemplate) {
       for (let index = 0; index < 8; index += 1) {
@@ -109,7 +88,6 @@ export class CityEnvironment {
       }
     }
 
-    this.addGlbStreetProps(poleTemplate, lampTemplate);
   }
 
   updateGlbLife(delta: number, elapsed: number): void {
@@ -132,68 +110,6 @@ export class CityEnvironment {
     model.updateMatrixWorld(true);
     const fitted = new THREE.Box3().setFromObject(model);
     model.position.y -= fitted.min.y;
-  }
-
-  private addGlbStreetProps(
-    poleTemplate: THREE.Object3D | undefined,
-    lampTemplate: THREE.Object3D | undefined,
-  ): void {
-    if (!poleTemplate && !lampTemplate) return;
-
-    for (const line of ROAD_LINES) {
-      for (let distance = -450; distance <= 450; distance += 180) {
-        for (const side of [-1, 1]) {
-          if (poleTemplate) {
-            const pole = poleTemplate.clone(true);
-            this.fitGlb(pole, 5.2);
-            pole.position.set(line + side * SIDEWALK_OFFSET, 0, distance);
-            pole.traverse((object) => {
-              if (object instanceof THREE.Mesh) {
-                object.castShadow = true;
-                object.receiveShadow = true;
-              }
-            });
-            this.root.add(pole);
-
-            const crossPole = poleTemplate.clone(true);
-            this.fitGlb(crossPole, 5.2);
-            crossPole.position.set(distance, 0, line + side * SIDEWALK_OFFSET);
-            crossPole.traverse((object) => {
-              if (object instanceof THREE.Mesh) {
-                object.castShadow = true;
-                object.receiveShadow = true;
-              }
-            });
-            this.root.add(crossPole);
-          }
-
-          if (lampTemplate) {
-            const lamp = lampTemplate.clone(true);
-            this.fitGlb(lamp, 1.4);
-            lamp.position.set(line + side * SIDEWALK_OFFSET + side * 0.75, 4.95, distance);
-            lamp.traverse((object) => {
-              if (object instanceof THREE.Mesh) {
-                object.castShadow = true;
-                object.receiveShadow = true;
-              }
-            });
-            this.root.add(lamp);
-
-            const crossLamp = lampTemplate.clone(true);
-            this.fitGlb(crossLamp, 1.4);
-            crossLamp.position.set(distance, 4.95, line + side * SIDEWALK_OFFSET + side * 0.75);
-            crossLamp.rotation.y = Math.PI / 2;
-            crossLamp.traverse((object) => {
-              if (object instanceof THREE.Mesh) {
-                object.castShadow = true;
-                object.receiveShadow = true;
-              }
-            });
-            this.root.add(crossLamp);
-          }
-        }
-      }
-    }
   }
 
   dispose(): void {
@@ -234,7 +150,8 @@ export class CityEnvironment {
 
     const roadMaterial = this.createPbrMaterial(this.assets.asphalt, 0.34);
     const sidewalkMaterial = this.createPbrMaterial(this.assets.pavement, 0.22);
-    for (const line of ROAD_LINES) {
+    for (let roadIndex = 0; roadIndex < ROAD_LINES.length; roadIndex += 1) {
+      const line = ROAD_LINES[roadIndex];
       const northSouth = new THREE.Mesh(this.createTiledPlane(ROAD_WIDTH, CITY_SIZE, 7), roadMaterial);
       northSouth.position.set(line, -0.035, 0);
       northSouth.receiveShadow = true;
@@ -245,22 +162,28 @@ export class CityEnvironment {
       eastWest.receiveShadow = true;
       this.root.add(eastWest);
 
-      for (const side of [-1, 1]) {
-        const sidewalkZ = new THREE.Mesh(
-          this.createTiledPlane(SIDEWALK_WIDTH, CITY_SIZE, 3.2),
-          sidewalkMaterial,
-        );
-        sidewalkZ.position.set(line + side * SIDEWALK_OFFSET, 0.015, 0);
-        sidewalkZ.receiveShadow = true;
-        this.root.add(sidewalkZ);
+      for (let segmentIndex = 0; segmentIndex < BLOCK_COUNT; segmentIndex += 1) {
+        const segmentStart = ROAD_LINES[segmentIndex] + ROAD_WIDTH / 2;
+        const segmentEnd = ROAD_LINES[segmentIndex + 1] - ROAD_WIDTH / 2;
+        const segmentLength = segmentEnd - segmentStart;
+        const segmentCenter = (segmentStart + segmentEnd) / 2;
+        for (const side of [-1, 1]) {
+          const sidewalkZ = new THREE.Mesh(
+            this.createTiledPlane(SIDEWALK_WIDTH, segmentLength, 3.2),
+            sidewalkMaterial,
+          );
+          sidewalkZ.position.set(line + side * SIDEWALK_OFFSET, 0.015, segmentCenter);
+          sidewalkZ.receiveShadow = true;
+          this.root.add(sidewalkZ);
 
-        const sidewalkX = new THREE.Mesh(
-          this.createTiledPlane(CITY_SIZE, SIDEWALK_WIDTH, 3.2),
-          sidewalkMaterial,
-        );
-        sidewalkX.position.set(0, 0.018, line + side * SIDEWALK_OFFSET);
-        sidewalkX.receiveShadow = true;
-        this.root.add(sidewalkX);
+          const sidewalkX = new THREE.Mesh(
+            this.createTiledPlane(segmentLength, SIDEWALK_WIDTH, 3.2),
+            sidewalkMaterial,
+          );
+          sidewalkX.position.set(segmentCenter, 0.018, line + side * SIDEWALK_OFFSET);
+          sidewalkX.receiveShadow = true;
+          this.root.add(sidewalkX);
+        }
       }
     }
 
@@ -284,21 +207,21 @@ export class CityEnvironment {
     }
     this.addInstanced(this.root, centerGeometry, centerMaterial, dashTransforms);
 
-    const crossingGeometry = new THREE.BoxGeometry(4.5, 0.026, 0.42);
+    const crossingGeometry = new THREE.BoxGeometry(ROAD_WIDTH - 2, 0.026, 0.52);
     const crossingMaterial = new THREE.MeshStandardMaterial({ color: '#e5e2d6', roughness: 0.88 });
     const crossingTransforms: THREE.Matrix4[] = [];
     for (const z of ROAD_LINES) {
       for (const x of ROAD_LINES) {
         for (let index = 0; index < 6; index += 1) {
-          const offset = (index - 2.5) * 0.78;
+          const offset = ROAD_WIDTH / 2 + 1.8 + index * 0.8;
           for (const sign of [-1, 1]) {
             crossingTransforms.push(
-              new THREE.Matrix4().makeTranslation(x + sign * 9.4, 0.025, z + offset),
+              new THREE.Matrix4().makeTranslation(x, 0.025, z + sign * offset),
             );
             crossingTransforms.push(
               new THREE.Matrix4()
                 .makeRotationY(Math.PI / 2)
-                .setPosition(x + offset, 0.025, z + sign * 9.4),
+                .setPosition(x + sign * offset, 0.025, z),
             );
           }
         }
@@ -341,10 +264,10 @@ export class CityEnvironment {
           width: number;
           depth: number;
         }> = [
-          { x: west + 20, z: centerZ, side: 'west', width: 18, depth: 26 },
-          { x: east - 20, z: centerZ, side: 'east', width: 18, depth: 26 },
-          { x: centerX, z: north + 20, side: 'north', width: 26, depth: 18 },
-          { x: centerX, z: south - 20, side: 'south', width: 26, depth: 18 },
+          { x: west + 24, z: centerZ, side: 'west', width: 18, depth: 24 },
+          { x: east - 24, z: centerZ, side: 'east', width: 18, depth: 24 },
+          { x: centerX, z: north + 24, side: 'north', width: 24, depth: 18 },
+          { x: centerX, z: south - 24, side: 'south', width: 24, depth: 18 },
         ];
 
         for (const lot of lots) {
@@ -690,8 +613,10 @@ export class CityEnvironment {
   private buildStreetProps(): void {
     const poleTransforms: THREE.Matrix4[] = [];
     const lampTransforms: THREE.Matrix4[] = [];
-    for (const line of ROAD_LINES) {
-      for (let distance = -450; distance <= 450; distance += 90) {
+    for (let roadIndex = 0; roadIndex < ROAD_LINES.length; roadIndex += 1) {
+      const line = ROAD_LINES[roadIndex];
+      for (let segmentIndex = 0; segmentIndex < BLOCK_COUNT; segmentIndex += 1) {
+        const distance = (ROAD_LINES[segmentIndex] + ROAD_LINES[segmentIndex + 1]) / 2;
         for (const side of [-1, 1]) {
           const x = line + side * SIDEWALK_OFFSET;
           poleTransforms.push(
@@ -753,13 +678,13 @@ export class CityEnvironment {
       new THREE.CylinderGeometry(0.1, 0.12, 4.5, 8),
       new THREE.MeshStandardMaterial({ color: '#505652', roughness: 0.9 }),
     );
-    pole.position.set(8.5, 2.25, 8.5);
+    pole.position.set(SIDEWALK_OFFSET, 2.25, SIDEWALK_OFFSET);
     this.root.add(pole);
     const housing = new THREE.Mesh(
       new THREE.BoxGeometry(0.42, 1.2, 0.38),
       new THREE.MeshStandardMaterial({ color: '#293130', roughness: 0.85 }),
     );
-    housing.position.set(8.5, 4.2, 8.5);
+    housing.position.set(SIDEWALK_OFFSET, 4.2, SIDEWALK_OFFSET);
     this.root.add(housing);
     for (let index = 0; index < 3; index += 1) {
       const colors = ['#db574c', '#d2ab56', '#71b987'];
@@ -772,7 +697,7 @@ export class CityEnvironment {
         }),
       );
       signal.name = `traffic-signal-${['red', 'amber', 'green'][index]}`;
-      signal.position.set(8.5, 4.57 - index * 0.37, 8.28);
+      signal.position.set(SIDEWALK_OFFSET, 4.57 - index * 0.37, SIDEWALK_OFFSET - 0.22);
       this.root.add(signal);
     }
   }

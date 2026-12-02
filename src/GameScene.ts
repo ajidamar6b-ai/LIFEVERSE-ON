@@ -10,10 +10,10 @@ import { VehicleSystem } from './VehicleSystem';
 export type { PlayerInput, PlayerStatus } from './gameTypes';
 
 const ASSET_PATHS = {
-  character: '/assets/kenney/character-a.glb',
+  character: '/assets/lifeverse/glb/soldier.glb',
   chair: '/assets/kenney/chair.glb',
   sofa: '/assets/kenney/loungeSofa.glb',
-  muscleCar: '/assets/lifeverse/glb/ferrari.glb',
+  muscleCar: '/assets/lifeverse/glb/muscle-car.glb',
   simpleHouse: '/assets/lifeverse/glb/casa_simples.glb',
   twoStoryHouse: '/assets/lifeverse/glb/casa_sobrado.glb',
   apartment: '/assets/lifeverse/glb/predio_apartamentos.glb',
@@ -46,7 +46,7 @@ export class GameScene {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly clock = new THREE.Clock();
   private readonly player = new THREE.Group();
-  private readonly playerPosition = new THREE.Vector3(0, 0, 8);
+  private readonly playerPosition = new THREE.Vector3(9, 0, 17);
   private readonly cameraTarget = new THREE.Vector3();
   private readonly cameraPosition = new THREE.Vector3();
   private readonly keys = new Set<string>();

@@ -24,8 +24,8 @@ Choose **Bahasa Indonesia** or **English** in Settings. The selection is saved i
 ## Current game systems
 
 - An approximately 1.08 km square playable area with a 10x10 road grid, 400 buildings, textured roads and sidewalks, crosswalks, streetlights, and accessible entrances
-- Instanced 3D trees, detailed generated sedans/taxis, PBR building and road surfaces, and a partly-cloudy sky HDRI
-- Animated player and 36 residents with simple walking, work, and interaction behaviors
+- Instanced 3D trees, a locally bundled CC0 muscle-car model with procedural fallbacks, PBR building and road surfaces, and a partly-cloudy sky HDRI
+- Animated player and 48 residents with simple walking, work, and interaction behaviors
 - Parked and moving traffic, NPC drivers, traffic lights, and arcade-style player driving
 - A furnished shared interior scene, Indonesian/English interface, and mobile landscape controls
 - Responsive HUD, position minimap, bilingual interaction prompts, and touch controls

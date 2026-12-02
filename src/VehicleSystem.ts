@@ -153,7 +153,7 @@ export class VehicleSystem {
 
   private createParkedCar(): void {
     const parked = this.makeVehicle('Mobil Kota', false, false, 'z', 1, 0);
-    parked.root.position.set(4.2, 0, 7.5);
+    parked.root.position.set(5, 0, 17);
     parked.yaw = 0;
     parked.root.rotation.y = parked.yaw;
   }
@@ -198,10 +198,10 @@ export class VehicleSystem {
     root.name = name;
     root.add(model);
     let wheels: THREE.Object3D[];
-    const vehicleTemplate = this.assets.glbModels.muscleCar ?? this.assets.glbModels.ferrari;
+    const vehicleTemplate = this.assets.glbModels.muscleCar;
     if (vehicleTemplate) {
       const glbModel = vehicleTemplate.clone(true);
-      glbModel.name = 'Licensed local vehicle model';
+      glbModel.name = 'CC0 local muscle-car model';
       glbModel.updateMatrixWorld(true);
       const bounds = new THREE.Box3().setFromObject(glbModel);
       const height = Math.max(bounds.getSize(new THREE.Vector3()).y, 0.01);
