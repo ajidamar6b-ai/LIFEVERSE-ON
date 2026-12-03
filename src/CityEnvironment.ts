@@ -417,7 +417,22 @@ export class CityEnvironment {
           ? FACADE_HIGH_DETAIL_VERTEX_TARGET
           : FACADE_LOW_DETAIL_VERTEX_TARGET;
         if (sourceVertexCount <= targetVertexCount) return;
-        const simplifiedGeometry = simplifier.modify(object.geometry, sourceVertexCount - targetVertexCount);
+        const sourceGeometry = object.geometry.clone();
+        for (const [attributeName, attribute] of Object.entries(sourceGeometry.attributes)) {
+          if (!(attribute instanceof THREE.InterleavedBufferAttribute)) continue;
+          const deinterleaved = new THREE.Float32BufferAttribute(
+            new Float32Array(attribute.count * attribute.itemSize),
+            attribute.itemSize,
+          );
+          for (let vertex = 0; vertex < attribute.count; vertex += 1) {
+            for (let component = 0; component < attribute.itemSize; component += 1) {
+              deinterleaved.setComponent(vertex, component, attribute.getComponent(vertex, component));
+            }
+          }
+          sourceGeometry.setAttribute(attributeName, deinterleaved);
+        }
+        const simplifiedGeometry = simplifier.modify(sourceGeometry, sourceVertexCount - targetVertexCount);
+        sourceGeometry.dispose();
         if (simplifiedGeometry.getAttribute('position').count < 3 || !simplifiedGeometry.index?.count) {
           simplifiedGeometry.dispose();
           console.warn(`Keeping original geometry for city facade module ${name}; simplification produced no usable faces.`);
