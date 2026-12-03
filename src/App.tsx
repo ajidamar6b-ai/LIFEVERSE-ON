@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { GameScene, type PlayerInput, type PlayerStatus } from './GameScene';
+import { loadCityMap } from './cityMap';
+import type { CityMapData, CityMapPoint } from './gameTypes';
 import { getSavedLanguage, messages, saveLanguage, type Language } from './localization';
 
-type Screen = 'menu' | 'playing' | 'paused' | 'settings';
+type Screen = 'menu' | 'loading' | 'playing' | 'paused' | 'settings';
 
 const initialStatus: PlayerStatus = {
   stamina: 100,
@@ -10,7 +12,7 @@ const initialStatus: PlayerStatus = {
   running: false,
   inVehicle: false,
   speed: 0,
-  position: { x: 9, z: 17 },
+  position: { x: -2.5, z: 5.9 },
   prompt: null,
   promptName: null,
   dialogueRole: null,
@@ -18,7 +20,52 @@ const initialStatus: PlayerStatus = {
   buildingName: null,
   assetError: null,
   assetLoading: true,
+  weaponReady: false,
+  aiming: false,
 };
+
+const MapArtwork = memo(function MapArtwork({ map }: { map: CityMapData | null }) {
+  if (!map) return null;
+  const pointList = (points: CityMapPoint[]) => points
+    .map(([x, z]) => `${x},${-z}`)
+    .join(' ');
+  const extent = map.extent;
+  return (
+    <svg
+      className="map-artwork"
+      viewBox={`${-extent} ${-extent} ${extent * 2} ${extent * 2}`}
+      aria-hidden="true"
+      preserveAspectRatio="xMidYMid slice"
+    >
+      <rect x={-extent} y={-extent} width={extent * 2} height={extent * 2} fill="#65755f" />
+      {map.buildings.map((building) => (
+        <polygon key={building.id} points={pointList(building.points)} fill="#839078" stroke="#a1a78c" strokeWidth="1.2" />
+      ))}
+      {map.roads.map((road) => (
+        <polyline
+          key={road.id}
+          points={pointList(road.points)}
+          fill="none"
+          stroke={road.bridge || road.layer > 0 ? '#e5c998' : '#c4c0aa'}
+          strokeWidth={Math.max(road.width, 2)}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      ))}
+      {map.walkways.map((walkway) => (
+        <polyline
+          key={walkway.id}
+          points={pointList(walkway.points)}
+          fill="none"
+          stroke="#d7cfb4"
+          strokeWidth="1.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      ))}
+    </svg>
+  );
+});
 
 function App() {
   const [language, setLanguage] = useState<Language>(getSavedLanguage);
@@ -33,8 +80,8 @@ function App() {
   const [mapTarget, setMapTarget] = useState({ x: 50, y: 50 });
   const videoRef = useRef<HTMLVideoElement>(null);
   const [settingsReturnTo, setSettingsReturnTo] = useState<'menu' | 'playing'>('menu');
-  const [gameStarted, setGameStarted] = useState(false);
   const [status, setStatus] = useState<PlayerStatus>(initialStatus);
+  const [cityMap, setCityMap] = useState<CityMapData | null>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const gameRef = useRef<GameScene | null>(null);
   const inputRef = useRef<PlayerInput>({
@@ -44,6 +91,8 @@ function App() {
     jump: false,
     brake: false,
     interact: false,
+    aim: false,
+    fire: false,
   });
   const joystickRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
   const [joystickPosition, setJoystickPosition] = useState({ x: 0, y: 0 });
@@ -51,26 +100,50 @@ function App() {
   const isPlaying = screen === 'playing';
 
   useEffect(() => {
-    if (!gameStarted || !hostRef.current || gameRef.current) return;
-    try {
-      gameRef.current = new GameScene(hostRef.current, inputRef.current, setStatus);
-    } catch (error) {
-      console.error('Unable to start the LIFEVERSE 3D scene:', error);
-      setStatus({
-        ...initialStatus,
-        assetLoading: false,
-        assetError: error instanceof Error ? error.message : String(error),
+    let active = true;
+    loadCityMap()
+      .then((map) => {
+        if (active) setCityMap(map);
+      })
+      .catch((error: unknown) => {
+        console.error('Unable to load the LIFEVERSE city map:', error);
       });
-    }
     return () => {
-      gameRef.current?.dispose();
-      gameRef.current = null;
+      active = false;
     };
-  }, [gameStarted]);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const frame = requestAnimationFrame(() => {
+      if (!active || !hostRef.current || gameRef.current) return;
+      try {
+        gameRef.current = new GameScene(hostRef.current, inputRef.current, setStatus);
+        gameRef.current.setPaused(true);
+      } catch (error) {
+        console.error('Unable to start the LIFEVERSE 3D scene:', error);
+        setStatus({
+          ...initialStatus,
+          assetLoading: false,
+          assetError: error instanceof Error ? error.message : String(error),
+        });
+      }
+    });
+    return () => {
+      active = false;
+      cancelAnimationFrame(frame);
+    };
+  }, []);
 
   useEffect(() => {
     gameRef.current?.setPaused(!isPlaying);
   }, [isPlaying]);
+
+  useEffect(() => {
+    if (screen !== 'loading' || status.assetLoading) return;
+    if (status.assetError) return;
+    setScreen('playing');
+  }, [screen, status.assetError, status.assetLoading]);
 
   useEffect(() => {
     document.documentElement.lang = language;
@@ -86,6 +159,8 @@ function App() {
         inputRef.current.brake = false;
         inputRef.current.jump = false;
         inputRef.current.interact = false;
+        inputRef.current.aim = false;
+        inputRef.current.fire = false;
       } else if (event.code === 'Escape' && (screen === 'paused' || screen === 'settings')) {
         setScreen(screen === 'settings' ? settingsReturnTo : 'playing');
       }
@@ -134,18 +209,22 @@ function App() {
   };
 
   const startGame = () => {
-    setStatus(initialStatus);
     inputRef.current.x = 0;
     inputRef.current.z = 0;
     inputRef.current.running = false;
     inputRef.current.jump = false;
     inputRef.current.brake = false;
     inputRef.current.interact = false;
-    setGameStarted(true);
-    setScreen('playing');
+    inputRef.current.aim = false;
+    inputRef.current.fire = false;
+    setScreen(status.assetLoading ? 'loading' : 'playing');
   };
 
   const closeSettings = () => setScreen(settingsReturnTo);
+  const returnToMenu = () => {
+    setScreen('menu');
+  };
+  const toggleVehicleDoor = () => gameRef.current?.toggleNearestVehicleDoor();
 
   const setJoystick = (event: React.PointerEvent<HTMLDivElement>) => {
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -182,11 +261,16 @@ function App() {
     guard: t.npcDialogueGuard,
     worker: t.npcDialogueWorker,
   })[status.dialogueRole] : null;
+  const mapPlayerX = 50 + Math.max(-48, Math.min(48, status.position.x / 540 * 48));
+  const mapPlayerY = 50 - Math.max(-48, Math.min(48, status.position.z / 540 * 48));
+  const destinationDistance = Math.round(
+    Math.hypot(mapTarget.x - mapPlayerX, mapTarget.y - mapPlayerY) * 10.8,
+  );
   const interact = () => { inputRef.current.interact = true; };
 
   return (
     <main className="game-shell">
-      <div className={`scene-host ${gameStarted ? 'scene-host--active' : ''}`} ref={hostRef} />
+      <div className="scene-host scene-host--active" ref={hostRef} />
       {isPlaying && (
         <>
           <div className="world-wash" aria-hidden="true" />
@@ -207,26 +291,29 @@ function App() {
               onClick={() => openPhoneTab('map')}
               aria-label="Buka peta"
             >
-              <span className="map-road map-road--vertical" /><span className="map-road map-road--horizontal" />
-              <span className="map-block map-block--one" /><span className="map-block map-block--two" />
-              <span className="map-block map-block--three" /><span className="map-block map-block--four" />
+              <MapArtwork map={cityMap} />
               <span
                 className="map-player"
                 style={{
                   left: `${50 + Math.max(-44, Math.min(44, status.position.x / 540 * 44))}%`,
-                  top: `${50 + Math.max(-44, Math.min(44, status.position.z / 540 * 44))}%`,
+                  top: `${50 - Math.max(-44, Math.min(44, status.position.z / 540 * 44))}%`,
                 }}
               ><i /></span>
               <span className="map-map-label">{t.district}</span>
+              <span className="map-attribution">© OpenStreetMap contributors</span>
             </button>
           </div>
 
           {status.assetLoading && <div className="asset-notice">{t.loadingAssets}</div>}
           {status.assetError && <div className="asset-notice asset-notice--error"><strong>{t.assetErrorTitle}</strong><span>{status.assetError}</span></div>}
+          {status.aiming && <div className="aim-crosshair" aria-hidden="true"><i /><i /><i /><i /></div>}
           {promptText && (
             <div className="interaction-prompt">
               <span className="interaction-key">E</span>
               <span><strong>{promptText}</strong>{status.promptName && <small>{status.promptName}</small>}</span>
+              {status.prompt === 'vehicle' && (
+                <button onClick={toggleVehicleDoor}>{t.vehicleDoor}</button>
+              )}
               <button onClick={interact}>{t.interact}</button>
             </div>
           )}
@@ -269,11 +356,15 @@ function App() {
                         }}
                         aria-label="Pilih tujuan di peta"
                       >
-                        <span className="map-grid" />
+                        <MapArtwork map={cityMap} />
                         <i className="map-target" style={{ left: `${mapTarget.x}%`, top: `${mapTarget.y}%` }} />
-                        <span className="map-you" />
+                        <span
+                          className="map-you"
+                          style={{ left: `${mapPlayerX}%`, top: `${mapPlayerY}%`, bottom: 'auto' }}
+                        />
+                        <span className="map-attribution">© OpenStreetMap contributors</span>
                       </button>
-                      <div className="map-route"><span>Tujuan dipilih</span><strong>{Math.round(mapTarget.x)}° {Math.round(mapTarget.y)}°</strong></div>
+                      <div className="map-route"><span>{language === 'id' ? 'Jarak tujuan' : 'Distance to destination'}</span><strong>{destinationDistance} m</strong></div>
                     </div>
                   )}
                   {phoneTab === 'camera' && (
@@ -365,6 +456,29 @@ function App() {
                   }}
                 >Klason</button>
               )}
+              {status.weaponReady && !status.inVehicle && (
+                <>
+                  <button
+                    className={`touch-button touch-aim ${status.aiming ? 'is-active' : ''}`}
+                    onPointerDown={(event) => {
+                      event.currentTarget.setPointerCapture(event.pointerId);
+                      inputRef.current.aim = true;
+                    }}
+                    onPointerUp={() => { inputRef.current.aim = false; }}
+                    onPointerCancel={() => { inputRef.current.aim = false; }}
+                    onLostPointerCapture={() => { inputRef.current.aim = false; }}
+                    aria-label="Bidik"
+                  >Bidik</button>
+                  <button
+                    className="touch-button touch-fire"
+                    onPointerDown={(event) => {
+                      event.currentTarget.setPointerCapture(event.pointerId);
+                      inputRef.current.fire = true;
+                    }}
+                    aria-label="Tembak"
+                  >Tembak</button>
+                </>
+              )}
               <button
                 className={`touch-button touch-run ${status.running ? 'is-active' : ''}`}
                 onPointerDown={(event) => { event.currentTarget.setPointerCapture(event.pointerId); inputRef.current.running = true; }}
@@ -386,6 +500,9 @@ function App() {
               {status.prompt && (
                 <button className="touch-button touch-interact" onClick={interact}>{t.interact}</button>
               )}
+              {status.prompt === 'vehicle' && (
+                <button className="touch-button touch-door" onClick={toggleVehicleDoor}>{t.vehicleDoor}</button>
+              )}
             </div>
           </div>
         </>
@@ -401,7 +518,13 @@ function App() {
               <h1>{t.title}</h1>
               <p>{t.subtitle}</p>
               <div className="menu-actions">
-                <button className="primary-button" onClick={startGame}><span>{t.play}</span><b>↗</b></button>
+                <button
+                  className="primary-button"
+                  onClick={startGame}
+                  disabled={status.assetLoading}
+                >
+                  <span>{status.assetLoading ? t.gamePreparing : t.play}</span><b>↗</b>
+                </button>
                 <button className="secondary-button" onClick={() => { setSettingsReturnTo('menu'); setScreen('settings'); }}><span className="settings-glyph">⚙</span>{t.settings}</button>
               </div>
               <div className="language-shortcut">
@@ -414,6 +537,31 @@ function App() {
             <div className="city-caption"><span className="caption-line" /><div><strong>{t.city}</strong><span>6°12' S &nbsp; 106°49' E</span></div></div>
           </div>
           <footer className="menu-footer"><span>AN ORIGINAL CITY ROLEPLAY EXPERIENCE</span><span>WALK YOUR OWN WAY <i>✳</i></span></footer>
+        </section>
+      )}
+
+      {screen === 'loading' && (
+        <section className="overlay-screen loading-screen" aria-live="polite">
+          <div className="overlay-backdrop" />
+          <div className="overlay-panel">
+            <div className="overlay-brand"><span className="brand-symbol">L</span><span>LIFEVERSE</span></div>
+            {status.assetError ? (
+              <>
+                <div className="eyebrow"><span />{t.assetErrorTitle}</div>
+                <h2>{t.assetErrorTitle}</h2>
+                <p className="loading-error">{status.assetError}</p>
+                <button className="primary-button overlay-primary" onClick={returnToMenu}>
+                  <span>{language === 'id' ? 'Kembali ke menu' : 'Back to menu'}</span><b>↗</b>
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="loading-spinner" aria-hidden="true" />
+                <h2>{language === 'id' ? 'Menyiapkan kota' : 'Preparing the city'}</h2>
+                <p>{t.loadingAssets}</p>
+              </>
+            )}
+          </div>
         </section>
       )}
 

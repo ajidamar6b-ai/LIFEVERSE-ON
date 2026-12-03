@@ -3,39 +3,36 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import { clone as cloneRig } from 'three/addons/utils/SkeletonUtils.js';
 import { CityEnvironment, CITY_LIMIT } from './CityEnvironment';
+import { loadCityMap } from './cityMap';
 import { NpcSystem } from './NpcSystem';
 import type { BuildingDoor, GameAssets, PlayerInput, PlayerStatus, PromptKind } from './gameTypes';
 import { VehicleSystem } from './VehicleSystem';
 
 export type { PlayerInput, PlayerStatus } from './gameTypes';
 
-const ASSET_PATHS = {
+const CORE_ASSET_PATHS = {
   character: '/assets/lifeverse/glb/soldier.glb',
+  chair: '/assets/lifeverse/glb/polyhaven/armchair.glb',
+  sofa: '/assets/lifeverse/glb/polyhaven/sofa.glb',
+  muscleCar: '/assets/lifeverse/glb/spectral-gt-rs.glb',
+  apartmentFacade: '/assets/lifeverse/glb/polyhaven/urban-apartments-facade-lite.glb',
+} as const;
+
+const CORE_ASSET_FALLBACKS = {
   chair: '/assets/kenney/chair.glb',
   sofa: '/assets/kenney/loungeSofa.glb',
-  muscleCar: '/assets/lifeverse/glb/muscle-car.glb',
-  simpleHouse: '/assets/lifeverse/glb/casa_simples.glb',
-  twoStoryHouse: '/assets/lifeverse/glb/casa_sobrado.glb',
-  apartment: '/assets/lifeverse/glb/predio_apartamentos.glb',
-  tallBuilding: '/assets/lifeverse/glb/predio_alto.glb',
-  cornerShop: '/assets/lifeverse/glb/corner-shop.glb',
-  hotel: '/assets/lifeverse/glb/hotel.glb',
-  hospital: '/assets/lifeverse/glb/hospital.glb',
-  school: '/assets/lifeverse/glb/school.glb',
-  streetLamp: '/assets/lifeverse/glb/street-lamp.glb',
-  powerPole: '/assets/lifeverse/glb/power-pole.glb',
-  yellowIpe: '/assets/lifeverse/glb/ipe_amarelo.glb',
-  buriti: '/assets/lifeverse/glb/buriti.glb',
-  araucaria: '/assets/lifeverse/glb/araucaria.glb',
-  owl: '/assets/lifeverse/glb/owl.glb',
+} as const;
+
+const REALISTIC_ASSET_PATHS = {
+  jacarandaTree: '/assets/lifeverse/glb/polyhaven/jacaranda-tree.glb',
+  streetLamp: '/assets/lifeverse/glb/polyhaven/street-lamp.glb',
+  weapon: '/assets/lifeverse/glb/polyhaven/service-pistol.glb',
 } as const;
 
 const TEXTURE_ASSETS = {
   asphalt: 'asphalt_03',
   pavement: 'concrete_pavement',
   grass: 'grass_ground',
-  plaster: 'beige_wall_001',
-  brick: 'brick_wall_005',
 } as const;
 
 const SKY_PATH = '/assets/polyhaven/kloofendal_48d_partly_cloudy_puresky_1k.hdr';
@@ -47,6 +44,9 @@ export class GameScene {
   private readonly clock = new THREE.Clock();
   private readonly player = new THREE.Group();
   private readonly playerPosition = new THREE.Vector3(9, 0, 17);
+  private readonly trainingRange = new THREE.Group();
+  private readonly shotRaycaster = new THREE.Raycaster();
+  private readonly aimCenter = new THREE.Vector2();
   private readonly cameraTarget = new THREE.Vector3();
   private readonly cameraPosition = new THREE.Vector3();
   private readonly keys = new Set<string>();
@@ -64,11 +64,18 @@ export class GameScene {
   private npcs: NpcSystem | null = null;
   private vehicles: VehicleSystem | null = null;
   private playerMixer: THREE.AnimationMixer | null = null;
+  private weapon: THREE.Object3D | null = null;
+  private weaponReady = false;
   private readonly playerActions = new Map<string, THREE.AnimationAction>();
   private activePlayerAction: THREE.AnimationAction | null = null;
   private statusElapsed = 1;
   private skyTexture: THREE.Texture | null = null;
   private readonly loadedTextures = new Set<THREE.Texture>();
+  private readonly maxRenderPixelRatio: number;
+  private renderPixelRatio: number;
+  private renderSampleElapsed = 0;
+  private renderSampleDelta = 0;
+  private renderSampleFrames = 0;
   private stamina = 100;
   private moving = false;
   private running = false;
@@ -105,9 +112,11 @@ export class GameScene {
     this.camera.position.set(0, 4, 10);
     this.cameraTarget.set(0, 1.4, 0);
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
-    this.renderer.shadowMap.enabled = true;
+    this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+    this.maxRenderPixelRatio = Math.min(window.devicePixelRatio, 0.9);
+    this.renderPixelRatio = Math.min(this.maxRenderPixelRatio, 0.75);
+    this.renderer.setPixelRatio(this.renderPixelRatio);
+    this.renderer.shadowMap.enabled = false;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -174,7 +183,15 @@ export class GameScene {
       this.input.jump = false;
       this.input.brake = false;
       this.input.interact = false;
+      this.input.aim = false;
+      this.input.fire = false;
     }
+  }
+
+  toggleNearestVehicleDoor(): void {
+    if (this.indoors || this.vehicles?.isDriving) return;
+    const vehicle = this.vehicles?.nearestInteractable(this.playerPosition, 5.4);
+    if (vehicle) this.vehicles?.toggleDoor(vehicle);
   }
 
   private readonly resize = (): void => {
@@ -191,8 +208,20 @@ export class GameScene {
       if (!event.repeat) this.input.interact = true;
       return;
     }
+    if (event.code === 'KeyQ') {
+      this.input.aim = true;
+      return;
+    }
+    if (event.code === 'KeyF' && !event.repeat) {
+      this.input.fire = true;
+      return;
+    }
     if (event.code === 'KeyH' && !event.repeat) {
       this.playHorn();
+      return;
+    }
+    if (event.code === 'KeyG' && !event.repeat) {
+      this.toggleNearestVehicleDoor();
       return;
     }
     if (event.code === 'KeyR' && !event.repeat) {
@@ -207,6 +236,7 @@ export class GameScene {
 
   private readonly onKeyUp = (event: KeyboardEvent): void => {
     this.keys.delete(event.code);
+    if (event.code === 'KeyQ') this.input.aim = false;
   };
 
   private readonly onBlur = (): void => {
@@ -217,6 +247,8 @@ export class GameScene {
     this.input.jump = false;
     this.input.brake = false;
     this.input.interact = false;
+    this.input.aim = false;
+    this.input.fire = false;
   };
 
   private readonly onPointerDown = (event: PointerEvent): void => {
@@ -319,8 +351,7 @@ export class GameScene {
 
   private addSkyAndLighting(): void {
     this.scene.add(new THREE.HemisphereLight('#e4fff5', '#63705a', 2.1));
-    this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(1024, 1024);
+    this.sunLight.castShadow = false;
     this.sunLight.shadow.camera.left = -72;
     this.sunLight.shadow.camera.right = 72;
     this.sunLight.shadow.camera.top = 72;
@@ -355,15 +386,22 @@ export class GameScene {
         this.loadedTextures.add(texture);
         return texture;
       });
-      const [entries, sky, asphalt, pavement, grass, plaster, brick] = await Promise.all([
+      const [entries, sky, asphalt, pavement, grass, cityMap] = await Promise.all([
         Promise.all(
-          Object.entries(ASSET_PATHS).map(async ([name, path]) => {
+          Object.entries(CORE_ASSET_PATHS).map(async ([name, path]) => {
             try {
-              return [name, await loader.loadAsync(path)] as const;
+              const gltf = await loader.loadAsync(path);
+              if (name === 'muscleCar') gltf.scene.userData.forwardAxisX = true;
+              return [name, gltf] as const;
             } catch (error) {
-              const detail = error instanceof Error ? error.message : String(error);
-              console.warn(`LIFEVERSE optional/core asset could not load: ${name} (${path})`, detail);
-              return [name, null] as const;
+              const fallbackPath = name === 'chair'
+                ? CORE_ASSET_FALLBACKS.chair
+                : name === 'sofa'
+                  ? CORE_ASSET_FALLBACKS.sofa
+                    : null;
+              if (!fallbackPath) throw error;
+              console.warn(`LIFEVERSE asset fallback selected for ${name} (${path}).`, error);
+              return [name, await loader.loadAsync(fallbackPath)] as const;
             }
           }),
         ),
@@ -371,8 +409,7 @@ export class GameScene {
         loadPbr(TEXTURE_ASSETS.asphalt),
         loadPbr(TEXTURE_ASSETS.pavement),
         loadPbr(TEXTURE_ASSETS.grass),
-        loadPbr(TEXTURE_ASSETS.plaster),
-        loadPbr(TEXTURE_ASSETS.brick),
+        loadCityMap(),
       ]);
       if (this.disposed) {
         this.loadedTextures.forEach((texture) => texture.dispose());
@@ -380,52 +417,51 @@ export class GameScene {
         return;
       }
       const gltfs = new Map(entries);
-      let character = gltfs.get('character');
-      if (!character) {
-        try {
-          character = await loader.loadAsync('/assets/kenney/character-a.glb');
-          console.warn('LIFEVERSE: Soldier character unavailable; using the bundled Kenney fallback.');
-        } catch (fallbackError) {
-          console.error('LIFEVERSE: Character and character fallback assets could not be loaded.', fallbackError);
-        }
-      }
+      const character = gltfs.get('character');
       const chair = gltfs.get('chair');
       const sofa = gltfs.get('sofa');
-      if (!character || !chair || !sofa) {
+      const muscleCar = gltfs.get('muscleCar');
+      const apartmentFacade = gltfs.get('apartmentFacade');
+      if (!character || !chair || !sofa || !muscleCar || !apartmentFacade) {
         throw new Error('One or more bundled LIFEVERSE models could not be loaded.');
       }
 
       const assets: GameAssets = {
         character: character.scene,
         characterAnimations: character.animations,
-        glbModels: Object.fromEntries(
-          entries
-            .filter((entry): entry is readonly [string, Awaited<ReturnType<typeof loader.loadAsync>>] =>
-              entry[0] !== 'character'
-              && entry[0] !== 'chair'
-              && entry[0] !== 'sofa'
-              && entry[1] !== null,
-            )
-            .map(([name, gltf]) => [name, gltf.scene]),
-        ),
+        glbModels: {
+          muscleCar: muscleCar.scene,
+          apartmentFacade: apartmentFacade.scene,
+        },
+        cityMap,
         sky,
         asphalt,
         pavement,
         grass,
-        plaster,
-        brick,
         chair: chair.scene,
         sofa: sofa.scene,
       };
       this.skyTexture = sky;
       this.scene.background = sky;
-      this.scene.environment = sky;
+      this.scene.environment = null;
       this.city = new CityEnvironment(this.scene, assets);
       this.city.build();
-      this.city.addGlbLandmarks();
-      this.npcs = new NpcSystem(this.scene, assets.character, assets.characterAnimations, this.city.pedestrianRoutes);
+      this.playerPosition.copy(this.city.spawn);
+      this.playerPosition.y = this.city.surfaceHeightAt(this.playerPosition.x, this.playerPosition.z);
+      this.npcs = new NpcSystem(
+        this.scene,
+        assets.character,
+        assets.characterAnimations,
+        this.city.pedestrianRoutes,
+        this.city.spawn,
+      );
       this.vehicles = new VehicleSystem(this.scene, assets, this.city);
       this.addPlayerModel(assets.character, assets.characterAnimations);
+      this.createTrainingRange();
+      await this.loadOptionalAssets(loader, assets);
+      if (this.disposed) return;
+      await this.prepareRenderer();
+      if (this.disposed) return;
       this.assetsReady = true;
       this.emitStatus(true);
     } catch (error) {
@@ -437,6 +473,38 @@ export class GameScene {
     }
   }
 
+  private async loadOptionalAssets(loader: GLTFLoader, assets: GameAssets): Promise<void> {
+    const paths = REALISTIC_ASSET_PATHS;
+    const entries = await Promise.all(
+      Object.entries(paths).map(async ([name, path]) => {
+        try {
+          return [name, await loader.loadAsync(path)] as const;
+        } catch (error) {
+          console.warn(`LIFEVERSE optional asset could not load: ${name} (${path})`, error);
+          return [name, null] as const;
+        }
+      }),
+    );
+    if (this.disposed) return;
+    for (const [name, gltf] of entries) {
+      if (gltf) assets.glbModels[name] = gltf.scene;
+    }
+
+    this.city?.addGlbLandmarks();
+    this.city?.addRealisticAssets({
+      tree: assets.glbModels.jacarandaTree,
+      streetLamp: assets.glbModels.streetLamp,
+    });
+    const weapon = assets.glbModels.weapon;
+    if (weapon) this.addWeapon(weapon);
+  }
+
+  private async prepareRenderer(): Promise<void> {
+    this.updateCamera(1);
+    await this.renderer.compileAsync(this.scene, this.camera);
+    if (!this.disposed) this.renderer.render(this.scene, this.camera);
+  }
+
   private addPlayerModel(template: THREE.Object3D, animations: THREE.AnimationClip[]): void {
     const model = cloneRig(template);
     this.fitCharacter(model, 1.76);
@@ -445,6 +513,53 @@ export class GameScene {
     animations.forEach((clip) => this.playerActions.set(clip.name.toLowerCase(), this.playerMixer!.clipAction(clip)));
     this.player.position.copy(this.playerPosition);
     this.playPlayerAnimation('idle', 0);
+  }
+
+  private addWeapon(template: THREE.Object3D): void {
+    const model = template.clone(true);
+    model.name = 'CC0 service pistol';
+    model.scale.setScalar(0.7);
+    model.rotation.y = Math.PI / 2;
+    model.position.set(0.34, 1.05, 0.2);
+    model.traverse((object) => {
+      if (object instanceof THREE.Mesh) object.castShadow = true;
+    });
+    model.visible = false;
+    this.player.add(model);
+    this.weapon = model;
+    this.weaponReady = true;
+    this.emitStatus(true);
+  }
+
+  private createTrainingRange(): void {
+    this.trainingRange.name = 'Object-only training targets';
+    const baseMaterial = new THREE.MeshStandardMaterial({ color: '#424846', roughness: 0.78 });
+    const colors = ['#d44e3f', '#ede8d6', '#d44e3f', '#e7bf61'];
+    const targets = [-25, -40, -55, -70];
+    for (const z of targets) {
+      const target = new THREE.Group();
+      target.name = 'training-target';
+      target.position.set(9.4, 0, z);
+      target.rotation.y = -Math.PI / 2;
+      target.userData.respawnIn = 0;
+      const stand = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.45, 0.12), baseMaterial);
+      stand.position.set(0, 0.72, 0);
+      target.add(stand);
+      const board = new THREE.Group();
+      board.position.y = 1.62;
+      board.rotation.y = Math.PI / 2;
+      colors.forEach((color, index) => {
+        const disc = new THREE.Mesh(
+          new THREE.CircleGeometry(0.72 - index * 0.16, 32),
+          new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide }),
+        );
+        disc.position.z = index * 0.006;
+        board.add(disc);
+      });
+      target.add(board);
+      this.trainingRange.add(target);
+    }
+    this.scene.add(this.trainingRange);
   }
 
   private fitCharacter(model: THREE.Object3D, targetHeight: number): void {
@@ -483,14 +598,49 @@ export class GameScene {
       this.statusElapsed += delta;
       if (this.statusElapsed >= 0.12) {
         this.statusElapsed = 0;
+        this.refreshPrompt();
         this.emitStatus();
       }
+      this.updateAdaptiveResolution(delta);
     }
-    this.renderer.render(this.scene, this.camera);
+    if (!this.paused && this.assetsReady) this.renderer.render(this.scene, this.camera);
     this.animationFrame = requestAnimationFrame(this.animate);
   };
 
+  private updateAdaptiveResolution(delta: number): void {
+    this.renderSampleElapsed += delta;
+    this.renderSampleDelta += delta;
+    this.renderSampleFrames += 1;
+    if (this.renderSampleElapsed < 2) return;
+
+    const averageFrameTime = this.renderSampleDelta / this.renderSampleFrames;
+    const minimumPixelRatio = Math.min(this.maxRenderPixelRatio, 0.55);
+    const nextPixelRatio = averageFrameTime > 0.022
+      ? Math.max(minimumPixelRatio, this.renderPixelRatio - 0.08)
+      : averageFrameTime < 0.0175
+        ? Math.min(this.maxRenderPixelRatio, this.renderPixelRatio + 0.04)
+        : this.renderPixelRatio;
+    this.renderSampleElapsed = 0;
+    this.renderSampleDelta = 0;
+    this.renderSampleFrames = 0;
+
+    if (Math.abs(nextPixelRatio - this.renderPixelRatio) < 0.01) return;
+    this.renderPixelRatio = nextPixelRatio;
+    this.renderer.setPixelRatio(nextPixelRatio);
+    this.resize();
+  }
+
   private updatePlayer(delta: number): void {
+    this.input.aim = this.input.aim
+      && this.weaponReady
+      && !this.indoors
+      && !(this.vehicles?.isDriving ?? false);
+    if (this.weapon) this.weapon.visible = this.input.aim;
+    if (this.input.fire) {
+      this.input.fire = false;
+      this.shootAtTrainingTarget();
+    }
+    this.updateTrainingTargets(delta);
     if (this.input.interact) {
       this.input.interact = false;
       this.activatePrompt();
@@ -524,6 +674,13 @@ export class GameScene {
     this.moving = moving;
     this.running = running;
 
+    if (this.grounded && !this.indoors) {
+      this.playerPosition.y = this.city?.surfaceHeightAt(
+        this.playerPosition.x,
+        this.playerPosition.z,
+        this.playerPosition.y,
+      ) ?? 0;
+    }
     if ((this.input.jump || this.keys.has('Space')) && this.grounded) {
       this.verticalVelocity = 7.1;
       this.grounded = false;
@@ -532,8 +689,15 @@ export class GameScene {
     if (!this.grounded) {
       this.verticalVelocity -= 20 * delta;
       this.playerPosition.y += this.verticalVelocity * delta;
-      if (this.playerPosition.y <= 0) {
-        this.playerPosition.y = 0;
+      const floorHeight = this.indoors
+        ? 0
+        : this.city?.surfaceHeightAt(
+          this.playerPosition.x,
+          this.playerPosition.z,
+          this.playerPosition.y,
+        ) ?? 0;
+      if (this.playerPosition.y <= floorHeight) {
+        this.playerPosition.y = floorHeight;
         this.verticalVelocity = 0;
         this.grounded = true;
       }
@@ -556,8 +720,29 @@ export class GameScene {
     } else {
       this.playPlayerAnimation('idle', 0.24);
     }
+    this.city?.updateBuildingStreaming(this.playerPosition);
     this.player.position.copy(this.playerPosition);
-    this.refreshPrompt();
+  }
+
+  private shootAtTrainingTarget(): void {
+    if (!this.weaponReady || !this.input.aim || this.indoors || this.vehicles?.isDriving) return;
+    this.shotRaycaster.setFromCamera(this.aimCenter, this.camera);
+    this.shotRaycaster.far = 90;
+    const hit = this.shotRaycaster.intersectObject(this.trainingRange, true)[0];
+    if (!hit) return;
+    let target: THREE.Object3D = hit.object;
+    while (target.parent && target.parent !== this.trainingRange) target = target.parent;
+    if (target.parent !== this.trainingRange) return;
+    target.visible = false;
+    target.userData.respawnIn = 1.8;
+  }
+
+  private updateTrainingTargets(delta: number): void {
+    for (const target of this.trainingRange.children) {
+      if (typeof target.userData.respawnIn !== 'number' || target.userData.respawnIn <= 0) continue;
+      target.userData.respawnIn -= delta;
+      if (target.userData.respawnIn <= 0) target.visible = true;
+    }
   }
 
   private updateVehicle(delta: number): void {
@@ -586,10 +771,13 @@ export class GameScene {
     this.vehicles?.update(
       delta,
       { throttle, brake, steer },
-      (x, z) => !this.collides(x, z),
+      (x, z) => !this.collides(x, z, this.vehicles?.playerCarPosition?.y ?? 0),
     );
     const position = this.vehicles?.playerCarPosition;
-    if (position) this.playerPosition.copy(position);
+    if (position) {
+      this.playerPosition.copy(position);
+      this.city?.updateBuildingStreaming(position);
+    }
     const speed = Math.abs(this.vehicles?.playerSpeed ?? 0);
     this.moving = speed > 0.1;
     if (this.audioContext && this.engineOscillator && this.engineGain) {
@@ -597,7 +785,6 @@ export class GameScene {
       this.engineGain.gain.setTargetAtTime(speed > 0.1 ? 0.018 : 0.008, this.audioContext.currentTime, 0.12);
     }
     this.running = false;
-    this.refreshPrompt();
   }
 
   private moveWithCollision(moveX: number, moveZ: number): void {
@@ -608,17 +795,25 @@ export class GameScene {
       this.playerPosition.z = THREE.MathUtils.clamp(nextZ, -5.8, 5.8);
       return;
     }
-    if (Math.abs(nextX) < CITY_LIMIT && !this.collides(nextX, this.playerPosition.z)) {
+    const nextXHeight = this.indoors
+      ? this.playerPosition.y
+      : this.city?.surfaceHeightAt(nextX, this.playerPosition.z, this.playerPosition.y) ?? 0;
+    if (Math.abs(nextX) < CITY_LIMIT && !this.collides(nextX, this.playerPosition.z, nextXHeight)) {
       this.playerPosition.x = nextX;
+      if (this.grounded) this.playerPosition.y = nextXHeight;
     }
-    if (Math.abs(nextZ) < CITY_LIMIT && !this.collides(this.playerPosition.x, nextZ)) {
+    const nextZHeight = this.indoors
+      ? this.playerPosition.y
+      : this.city?.surfaceHeightAt(this.playerPosition.x, nextZ, this.playerPosition.y) ?? 0;
+    if (Math.abs(nextZ) < CITY_LIMIT && !this.collides(this.playerPosition.x, nextZ, nextZHeight)) {
       this.playerPosition.z = nextZ;
+      if (this.grounded) this.playerPosition.y = nextZHeight;
     }
   }
 
-  private collides(x: number, z: number): boolean {
+  private collides(x: number, z: number, feetHeight = this.city?.surfaceHeightAt(x, z) ?? 0): boolean {
     if (!this.city) return false;
-    return this.city.colliders.some((box) => box.containsPoint(new THREE.Vector3(x, 0.8, z)));
+    return this.city.isBuildingCollision(x, feetHeight + 0.8, z);
   }
 
   private updateCamera(delta: number): void {
@@ -627,7 +822,7 @@ export class GameScene {
     const cameraYaw = driving && carYaw !== null && carYaw !== undefined
       ? carYaw + Math.PI + this.cameraYawOffset
       : this.yaw;
-    const distance = this.indoors ? 3.7 : driving ? 8.5 : 6.4;
+    const distance = this.indoors ? 3.7 : driving ? 8.5 : this.input.aim ? 2.8 : 6.4;
     const horizontal = Math.cos(this.pitch) * distance;
     this.cameraPosition.set(
       this.playerPosition.x + Math.sin(cameraYaw) * horizontal,
@@ -695,6 +890,8 @@ export class GameScene {
       buildingName: this.activeBuilding,
       assetError: this.assetError,
       assetLoading: !this.assetsReady && !this.assetError,
+      weaponReady: this.weaponReady,
+      aiming: this.input.aim && this.weaponReady,
     });
   }
 
@@ -743,6 +940,8 @@ export class GameScene {
         this.input.z = 0;
         this.input.running = false;
         this.input.brake = false;
+        this.input.aim = false;
+        this.input.fire = false;
         this.yaw = this.vehicles?.playerCarYaw ?? this.yaw;
         this.cameraYawOffset = 0;
         this.player.visible = false;
@@ -760,6 +959,7 @@ export class GameScene {
     this.indoors = true;
     this.city.root.visible = false;
     this.city.interior.visible = true;
+    this.trainingRange.visible = false;
     if (this.npcs) this.npcs.root.visible = false;
     if (this.vehicles) this.vehicles.root.visible = false;
     this.scene.background = new THREE.Color('#d9c8a9');
@@ -777,6 +977,7 @@ export class GameScene {
     this.activeBuilding = null;
     this.city.root.visible = true;
     this.city.interior.visible = false;
+    this.trainingRange.visible = true;
     if (this.npcs) this.npcs.root.visible = true;
     if (this.vehicles) this.vehicles.root.visible = true;
     this.scene.background = this.skyTexture ?? new THREE.Color('#a9d8d0');

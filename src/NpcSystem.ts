@@ -68,6 +68,7 @@ const CITIZENS: Array<{ name: string; role: NpcRole; task: string }> = [
   { name: 'Adi', role: 'guard', task: 'patroli trotoar' },
   { name: 'Bella', role: 'worker', task: 'pulang kerja' },
 ];
+const ACTIVE_CITIZEN_COUNT = 12;
 
 export class NpcSystem {
   readonly root = new THREE.Group();
@@ -78,6 +79,7 @@ export class NpcSystem {
     private readonly characterTemplate: THREE.Object3D,
     private readonly animations: THREE.AnimationClip[],
     routes: THREE.Vector3[][],
+    spawn: THREE.Vector3,
   ) {
     this.root.name = 'City residents';
     scene.add(this.root);
@@ -88,10 +90,11 @@ export class NpcSystem {
       }))
       .sort((first, second) => first.distance - second.distance)
       .map(({ index }) => index);
+    if (routeOrder.length === 0) return;
     const nearbyRouteCount = Math.min(20, routeOrder.length);
     const nearbyRoutes = routeOrder.slice(0, nearbyRouteCount);
     const outerRoutes = routeOrder.slice(nearbyRouteCount);
-    CITIZENS.forEach((config, index) => {
+    CITIZENS.slice(0, ACTIVE_CITIZEN_COUNT).forEach((config, index) => {
       const routeIndex = index < nearbyRouteCount
         ? nearbyRoutes[index]
         : outerRoutes[Math.floor(
@@ -101,8 +104,8 @@ export class NpcSystem {
       const route = routes[routeIndex].map((point) => point.clone());
       const startWaypoint = route.reduce(
         (nearest, point, pointIndex) =>
-          Math.hypot(point.x - 9, point.z - 17)
-            < Math.hypot(route[nearest].x - 9, route[nearest].z - 17)
+          Math.hypot(point.x - spawn.x, point.z - spawn.z)
+            < Math.hypot(route[nearest].x - spawn.x, route[nearest].z - spawn.z)
             ? pointIndex
             : nearest,
         0,
@@ -170,6 +173,7 @@ export class NpcSystem {
       const step = Math.min(distance, delta * (1.05 + (citizen.waypoint % 3) * 0.18));
       citizen.position.x += (dx / distance) * step;
       citizen.position.z += (dz / distance) * step;
+      citizen.position.y += (destination.y - citizen.position.y) * (step / distance);
       citizen.root.rotation.y = Math.atan2(dx, -dz);
       this.play(citizen, 'walk', 0.2);
     }

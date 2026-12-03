@@ -7,6 +7,8 @@ export interface PlayerInput {
   jump: boolean;
   brake: boolean;
   interact: boolean;
+  aim: boolean;
+  fire: boolean;
 }
 
 export type NpcRole = 'vendor' | 'courier' | 'mechanic' | 'student' | 'guard' | 'worker';
@@ -26,6 +28,8 @@ export interface PlayerStatus {
   buildingName: string | null;
   assetError: string | null;
   assetLoading: boolean;
+  weaponReady: boolean;
+  aiming: boolean;
 }
 
 export interface BuildingDoor {
@@ -39,16 +43,56 @@ export interface PbrTextureSet {
   roughness: Texture;
 }
 
+export type CityMapPoint = [number, number];
+
+export interface CityMapRoad {
+  id: string;
+  kind: string;
+  name: string;
+  width: number;
+  layer: number;
+  bridge: boolean;
+  points: CityMapPoint[];
+}
+
+export interface CityMapWalkway {
+  id: string;
+  kind: string;
+  layer: number;
+  bridge: boolean;
+  points: CityMapPoint[];
+}
+
+export interface CityMapBuilding {
+  id: string;
+  kind: string;
+  height: number;
+  levels: number;
+  points: CityMapPoint[];
+}
+
+export interface CityMapData {
+  name: string;
+  source: string;
+  sourceUrl: string;
+  license: string;
+  center: [number, number];
+  extent: number;
+  spawn: CityMapPoint;
+  roads: CityMapRoad[];
+  walkways: CityMapWalkway[];
+  buildings: CityMapBuilding[];
+}
+
 export interface GameAssets {
   character: Object3D;
   characterAnimations: AnimationClip[];
   glbModels: Record<string, Object3D>;
+  cityMap: CityMapData;
   sky: Texture;
   asphalt: PbrTextureSet;
   pavement: PbrTextureSet;
   grass: PbrTextureSet;
-  plaster: PbrTextureSet;
-  brick: PbrTextureSet;
   chair: Object3D;
   sofa: Object3D;
 }

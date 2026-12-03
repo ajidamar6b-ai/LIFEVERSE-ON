@@ -1,19 +1,43 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import type { BuildingDoor, GameAssets, PbrTextureSet } from './gameTypes';
-
-const BLOCK_COUNT = 10;
-const BLOCK_SIZE = 100;
-const ROAD_WIDTH = 14;
-const SIDEWALK_WIDTH = 4;
-const SIDEWALK_OFFSET = ROAD_WIDTH / 2 + SIDEWALK_WIDTH / 2;
-const CITY_SIZE = BLOCK_COUNT * BLOCK_SIZE + ROAD_WIDTH * 4;
-const ROAD_LINES = Array.from(
-  { length: BLOCK_COUNT + 1 },
-  (_, index) => (index - BLOCK_COUNT / 2) * BLOCK_SIZE,
-);
+import { SimplifyModifier } from 'three/addons/modifiers/SimplifyModifier.js';
+import type {
+  BuildingDoor,
+  CityMapPoint,
+  CityMapRoad,
+  CityMapWalkway,
+  GameAssets,
+  PbrTextureSet,
+} from './gameTypes';
 
 export const CITY_LIMIT = 540;
+const CITY_SIZE = CITY_LIMIT * 2;
+const BUILDING_CHUNK_SIZE = 80;
+const BUILDING_STREAM_RADIUS = 270;
+const SIDEWALK_WIDTH = 2.4;
+const CURB_WIDTH = 0.22;
+const CURB_HEIGHT = 0.2;
+const BRIDGE_HEIGHT = 5.2;
+const SURFACE_CELL_SIZE = 32;
+const FACADE_MAX_SOURCE_VERTICES = 4000;
+const FACADE_HIGH_DETAIL_VERTEX_TARGET = 3000;
+const FACADE_LOW_DETAIL_VERTEX_TARGET = 1200;
+const WALKABLE_ROADS = new Set([
+  'motorway', 'motorway_link', 'trunk', 'trunk_link', 'primary', 'primary_link',
+  'secondary', 'secondary_link', 'tertiary', 'tertiary_link', 'residential',
+  'unclassified', 'living_street', 'service',
+]);
+const TRAFFIC_ROADS = new Set([
+  'motorway', 'motorway_link', 'trunk', 'trunk_link', 'primary', 'primary_link',
+  'secondary', 'secondary_link', 'tertiary', 'tertiary_link', 'residential',
+]);
+
+interface SurfaceSegment {
+  start: THREE.Vector3;
+  end: THREE.Vector3;
+  width: number;
+  radius: number;
+  kind: 'road' | 'walkway';
+}
 
 export class CityEnvironment {
   readonly root = new THREE.Group();
@@ -21,9 +45,21 @@ export class CityEnvironment {
   readonly colliders: THREE.Box3[] = [];
   readonly doors: BuildingDoor[] = [];
   readonly pedestrianRoutes: THREE.Vector3[][] = [];
+  readonly trafficRoutes: THREE.Vector3[][] = [];
+  readonly spawn: THREE.Vector3;
   private readonly scene: THREE.Scene;
   private readonly assets: GameAssets;
+  private readonly roads: CityMapRoad[];
+  private readonly walkways: CityMapWalkway[];
+  private readonly roadPaths = new Map<string, THREE.Vector3[]>();
+  private readonly walkwayPaths = new Map<string, THREE.Vector3[]>();
+  private readonly surfaceGrid = new Map<string, SurfaceSegment[]>();
+  private readonly colliderGrid = new Map<string, THREE.Box3[]>();
+  private readonly buildingChunks = new Map<string, { group: THREE.Group; center: THREE.Vector3 }>();
+  private readonly modelBounds = new WeakMap<THREE.Object3D, { center: THREE.Vector3; minY: number }>();
+  private lastBuildingChunk = '';
   private readonly ownedTextures = new Set<THREE.Texture>();
+  private trafficLightPosition = new THREE.Vector3();
   private readonly buildingNames = [
     'Warung Senja', 'Kedai Rasa', 'Toko Makmur', 'Kopi Pagi',
     'Bengkel Jaya', 'Minimarket Pelangi', 'Apotek Sehat', 'Rumah Baca',
@@ -34,6 +70,20 @@ export class CityEnvironment {
   constructor(scene: THREE.Scene, assets: GameAssets) {
     this.scene = scene;
     this.assets = assets;
+    this.roads = assets.cityMap.roads;
+    this.walkways = assets.cityMap.walkways;
+    this.roads.forEach((road) => this.roadPaths.set(road.id, this.createRoadPath(road)));
+    this.walkways.forEach((walkway) => this.walkwayPaths.set(walkway.id, this.createWalkwayPath(walkway)));
+    this.buildSurfaceGrid();
+    this.spawn = new THREE.Vector3(assets.cityMap.spawn[0], 0, assets.cityMap.spawn[1]);
+    this.roads
+      .filter((road) => TRAFFIC_ROADS.has(road.kind) && this.pathLength(road.points) >= 55)
+      .forEach((road) => this.trafficRoutes.push(this.getRoadPath(road)));
+    this.walkways
+      .filter((walkway) => this.pathLength(walkway.points) >= 24)
+      .forEach((walkway) => this.pedestrianRoutes.push(
+        this.getWalkwayPath(walkway).map((point) => point.clone().add(new THREE.Vector3(0, 0.21, 0))),
+      ));
     this.root.name = 'Nusantara City';
     this.interior.name = 'Building Interior';
     this.interior.visible = false;
@@ -48,31 +98,16 @@ export class CityEnvironment {
     this.buildInterior();
   }
 
-  addGlbLandmarks(): void {
-    const landmarkNames: Array<[string, number, number, number]> = [
-      ['cornerShop', -310, -310, 0],
-      ['hotel', 310, -310, Math.PI],
-      ['hospital', 310, 310, -Math.PI / 2],
-      ['school', -310, 310, Math.PI / 2],
-      ['tallBuilding', -410, 210, 0],
-      ['apartment', 410, -210, Math.PI],
-    ];
-    for (const [name, x, z, yaw] of landmarkNames) {
-      const template = this.assets.glbModels[name];
-      if (!template) continue;
-      const model = template.clone(true);
-      this.fitGlb(model, name === 'school' || name === 'hospital' ? 18 : 15);
-      model.position.set(x, 0, z);
-      model.rotation.y = yaw;
-      model.traverse((object) => {
-        if (object instanceof THREE.Mesh) {
-          object.castShadow = true;
-          object.receiveShadow = true;
-        }
-      });
-      this.root.add(model);
+  updateBuildingStreaming(position: THREE.Vector3): void {
+    const chunk = `${Math.floor(position.x / BUILDING_CHUNK_SIZE)},${Math.floor(position.z / BUILDING_CHUNK_SIZE)}`;
+    if (chunk === this.lastBuildingChunk) return;
+    this.lastBuildingChunk = chunk;
+    for (const { group, center } of this.buildingChunks.values()) {
+      group.visible = Math.hypot(center.x - position.x, center.z - position.z) <= BUILDING_STREAM_RADIUS;
     }
+  }
 
+  addGlbLandmarks(): void {
     const owlTemplate = this.assets.glbModels.owl;
     if (owlTemplate) {
       for (let index = 0; index < 8; index += 1) {
@@ -86,6 +121,66 @@ export class CityEnvironment {
         owl.userData.birdHeight = 18 + (index % 3) * 5;
         this.root.add(owl);
       }
+    }
+
+  }
+
+  addRealisticAssets(assets: {
+    tree?: THREE.Object3D;
+    streetLamp?: THREE.Object3D;
+    powerPoles?: THREE.Object3D;
+  }): void {
+    if (assets.tree) {
+      this.removeNamedLayers(['procedural-tree-layer']);
+      const bounds = new THREE.Box3().setFromObject(assets.tree);
+      const scale = 10 / Math.max(bounds.getSize(new THREE.Vector3()).y, 0.01);
+      const transforms = this.getTreePlacements().map((tree, index) =>
+        this.modelPlacement(
+          assets.tree!,
+          tree.x,
+          0,
+          tree.z,
+          (index % 4) * Math.PI / 2,
+          [scale, scale, scale],
+        ),
+      );
+      this.addModelInstances(assets.tree, transforms, 'cc0-jacaranda-instance');
+    }
+
+    if (assets.streetLamp) {
+      this.removeNamedLayers(['procedural-street-lamp-layer']);
+      const bounds = new THREE.Box3().setFromObject(assets.streetLamp);
+      const scale = 5.2 / Math.max(bounds.getSize(new THREE.Vector3()).y, 0.01);
+      const transforms: THREE.Matrix4[] = [];
+      this.getRoadsidePlacements(100).forEach(({ position, yaw }) => {
+        transforms.push(this.modelPlacement(
+          assets.streetLamp!,
+          position.x,
+          position.y,
+          position.z,
+          yaw,
+          [scale, scale, scale],
+        ));
+      });
+      this.addModelInstances(assets.streetLamp, transforms, 'cc0-street-lamp-instance');
+    }
+
+    if (assets.powerPoles) {
+      this.removeNamedLayers(['procedural-street-pole-layer']);
+      const scale: [number, number, number] = [0.24, 0.85, 0.75];
+      const transforms: THREE.Matrix4[] = [];
+      this.getRoadsidePlacements(160).forEach(({ position, yaw }, index) => {
+        if (index % 2 !== 0) return;
+        transforms.push(this.modelPlacement(
+          assets.powerPoles!,
+          position.x,
+          position.y,
+          position.z,
+          yaw,
+          scale,
+        ));
+      });
+      this.addModelInstances(assets.powerPoles, transforms, 'cc0-power-pole-instance');
     }
 
   }
@@ -141,394 +236,354 @@ export class CityEnvironment {
     }
   }
 
+  get trafficSignal(): THREE.Vector3 {
+    return this.trafficLightPosition;
+  }
+
+  isBuildingCollision(x: number, y: number, z: number): boolean {
+    const candidates = this.colliderGrid.get(this.surfaceCellKey(x, z)) ?? [];
+    return candidates.some((box) =>
+      x >= box.min.x && x <= box.max.x &&
+      y >= box.min.y && y <= box.max.y &&
+      z >= box.min.z && z <= box.max.z,
+    );
+  }
+
+  surfaceHeightAt(x: number, z: number, preferredHeight = 0): number {
+    let height = 0;
+    let bestScore = Number.POSITIVE_INFINITY;
+    const candidates = this.surfaceGrid.get(this.surfaceCellKey(x, z)) ?? [];
+    for (const segment of candidates) {
+      const { start, end } = segment;
+      const dx = end.x - start.x;
+      const dz = end.z - start.z;
+      const lengthSquared = dx * dx + dz * dz;
+      const progress = lengthSquared === 0
+        ? 0
+        : THREE.MathUtils.clamp(((x - start.x) * dx + (z - start.z) * dz) / lengthSquared, 0, 1);
+      const distance = Math.hypot(x - start.x - dx * progress, z - start.z - dz * progress);
+      const candidateHeight = THREE.MathUtils.lerp(start.y, end.y, progress) +
+        (segment.kind === 'walkway' ? 0.21 : distance <= segment.width / 2 ? 0.045 : 0.2);
+      if (distance > segment.radius || candidateHeight < 0) continue;
+      const score = distance + Math.abs(candidateHeight - preferredHeight) * 4;
+      if (score >= bestScore) continue;
+      height = candidateHeight;
+      bestScore = score;
+    }
+    return height;
+  }
+
+  private buildSurfaceGrid(): void {
+    for (const road of this.roads) {
+      this.indexSurfacePath(
+        this.getRoadPath(road),
+        road.width / 2 + SIDEWALK_WIDTH + CURB_WIDTH + 1,
+        road.width,
+        'road',
+      );
+    }
+    for (const walkway of this.walkways) {
+      if (!walkway.bridge && walkway.layer === 0) continue;
+      this.indexSurfacePath(this.getWalkwayPath(walkway), 2.2, 4.4, 'walkway');
+    }
+  }
+
+  private indexSurfacePath(
+    path: THREE.Vector3[],
+    searchRadius: number,
+    width: number,
+    kind: SurfaceSegment['kind'],
+  ): void {
+    for (let index = 0; index < path.length - 1; index += 1) {
+      const start = path[index];
+      const end = path[index + 1];
+      const segment = { start, end, width, radius: searchRadius, kind };
+      const minCellX = Math.floor((Math.min(start.x, end.x) - searchRadius) / SURFACE_CELL_SIZE);
+      const maxCellX = Math.floor((Math.max(start.x, end.x) + searchRadius) / SURFACE_CELL_SIZE);
+      const minCellZ = Math.floor((Math.min(start.z, end.z) - searchRadius) / SURFACE_CELL_SIZE);
+      const maxCellZ = Math.floor((Math.max(start.z, end.z) + searchRadius) / SURFACE_CELL_SIZE);
+      for (let cellX = minCellX; cellX <= maxCellX; cellX += 1) {
+        for (let cellZ = minCellZ; cellZ <= maxCellZ; cellZ += 1) {
+          const key = `${cellX},${cellZ}`;
+          const cell = this.surfaceGrid.get(key);
+          if (cell) cell.push(segment);
+          else this.surfaceGrid.set(key, [segment]);
+        }
+      }
+    }
+  }
+
+  private surfaceCellKey(x: number, z: number): string {
+    return `${Math.floor(x / SURFACE_CELL_SIZE)},${Math.floor(z / SURFACE_CELL_SIZE)}`;
+  }
+
+  private indexBuildingCollider(collider: THREE.Box3): void {
+    const minCellX = Math.floor(collider.min.x / SURFACE_CELL_SIZE);
+    const maxCellX = Math.floor(collider.max.x / SURFACE_CELL_SIZE);
+    const minCellZ = Math.floor(collider.min.z / SURFACE_CELL_SIZE);
+    const maxCellZ = Math.floor(collider.max.z / SURFACE_CELL_SIZE);
+    for (let cellX = minCellX; cellX <= maxCellX; cellX += 1) {
+      for (let cellZ = minCellZ; cellZ <= maxCellZ; cellZ += 1) {
+        const key = `${cellX},${cellZ}`;
+        const cell = this.colliderGrid.get(key);
+        if (cell) cell.push(collider);
+        else this.colliderGrid.set(key, [collider]);
+      }
+    }
+  }
+
   private buildGroundAndRoads(): void {
     const groundMaterial = this.createPbrMaterial(this.assets.grass, 0.2);
-    const ground = new THREE.Mesh(this.createTiledPlane(CITY_SIZE + 180, CITY_SIZE + 180, 9), groundMaterial);
+    const ground = new THREE.Mesh(this.createTiledPlane(CITY_SIZE + 160, CITY_SIZE + 160, 9), groundMaterial);
     ground.position.y = -0.13;
     ground.receiveShadow = true;
     this.root.add(ground);
 
     const roadMaterial = this.createPbrMaterial(this.assets.asphalt, 0.34);
     const sidewalkMaterial = this.createPbrMaterial(this.assets.pavement, 0.22);
-    for (let roadIndex = 0; roadIndex < ROAD_LINES.length; roadIndex += 1) {
-      const line = ROAD_LINES[roadIndex];
-      const northSouth = new THREE.Mesh(this.createTiledPlane(ROAD_WIDTH, CITY_SIZE, 7), roadMaterial);
-      northSouth.position.set(line, -0.035, 0);
-      northSouth.receiveShadow = true;
-      this.root.add(northSouth);
-
-      const eastWest = new THREE.Mesh(this.createTiledPlane(CITY_SIZE, ROAD_WIDTH, 7), roadMaterial);
-      eastWest.position.set(0, -0.032, line);
-      eastWest.receiveShadow = true;
-      this.root.add(eastWest);
-
-      for (let segmentIndex = 0; segmentIndex < BLOCK_COUNT; segmentIndex += 1) {
-        const segmentStart = ROAD_LINES[segmentIndex] + ROAD_WIDTH / 2;
-        const segmentEnd = ROAD_LINES[segmentIndex + 1] - ROAD_WIDTH / 2;
-        const segmentLength = segmentEnd - segmentStart;
-        const segmentCenter = (segmentStart + segmentEnd) / 2;
-        for (const side of [-1, 1]) {
-          const sidewalkZ = new THREE.Mesh(
-            this.createTiledPlane(SIDEWALK_WIDTH, segmentLength, 3.2),
-            sidewalkMaterial,
-          );
-          sidewalkZ.position.set(line + side * SIDEWALK_OFFSET, 0.015, segmentCenter);
-          sidewalkZ.receiveShadow = true;
-          this.root.add(sidewalkZ);
-
-          const sidewalkX = new THREE.Mesh(
-            this.createTiledPlane(segmentLength, SIDEWALK_WIDTH, 3.2),
-            sidewalkMaterial,
-          );
-          sidewalkX.position.set(segmentCenter, 0.018, line + side * SIDEWALK_OFFSET);
-          sidewalkX.receiveShadow = true;
-          this.root.add(sidewalkX);
-        }
-      }
+    const curbMaterial = new THREE.MeshStandardMaterial({ color: '#b8b5a8', roughness: 0.86 });
+    const roadGeometries: THREE.BufferGeometry[] = [];
+    const sidewalkGeometries: THREE.BufferGeometry[] = [];
+    const curbGeometries: THREE.BufferGeometry[] = [];
+    const walkwayGeometries: THREE.BufferGeometry[] = [];
+    for (const road of this.roads) {
+      const path = this.getRoadPath(road);
+      roadGeometries.push(this.createRibbon(path, Math.max(road.width, 3.5), 0, 0.045));
+      if (!WALKABLE_ROADS.has(road.kind)) continue;
+      sidewalkGeometries.push(
+        this.createRibbon(path, SIDEWALK_WIDTH, -(road.width / 2 + SIDEWALK_WIDTH / 2 + CURB_WIDTH), 0.2),
+        this.createRibbon(path, SIDEWALK_WIDTH, road.width / 2 + SIDEWALK_WIDTH / 2 + CURB_WIDTH, 0.2),
+      );
+      curbGeometries.push(
+        this.createCurb(path, road.width, -1),
+        this.createCurb(path, road.width, 1),
+      );
     }
-
+    for (const walkway of this.assets.cityMap.walkways) {
+      walkwayGeometries.push(this.createRibbon(this.getWalkwayPath(walkway), 1.8, 0, 0.21));
+    }
+    this.addMergedGeometry(roadGeometries, roadMaterial, 'openstreetmap-road-surfaces');
+    this.addMergedGeometry(sidewalkGeometries, sidewalkMaterial, 'raised-pbr-sidewalks');
+    this.addMergedGeometry(curbGeometries, curbMaterial, 'raised-sidewalk-curbs');
+    this.addMergedGeometry(
+      walkwayGeometries,
+      this.createPbrMaterial(this.assets.pavement, 0.22),
+      'openstreetmap-footways',
+    );
     this.buildRoadMarkings();
   }
 
   private buildRoadMarkings(): void {
-    const dashTransforms: THREE.Matrix4[] = [];
-    const centerGeometry = new THREE.BoxGeometry(0.13, 0.024, 4.5);
-    const centerMaterial = new THREE.MeshStandardMaterial({ color: '#dfcf9e', roughness: 0.82 });
-    for (const line of ROAD_LINES) {
-      for (let distance = -CITY_LIMIT; distance <= CITY_LIMIT; distance += 14) {
-        if (ROAD_LINES.some((roadLine) => Math.abs(distance - roadLine) < 9)) continue;
-        dashTransforms.push(new THREE.Matrix4().makeTranslation(line, 0.013, distance));
-        dashTransforms.push(
-          new THREE.Matrix4()
-            .makeRotationY(Math.PI / 2)
-            .setPosition(distance, 0.013, line),
-        );
-      }
-    }
-    this.addInstanced(this.root, centerGeometry, centerMaterial, dashTransforms);
-
-    const crossingGeometry = new THREE.BoxGeometry(ROAD_WIDTH - 2, 0.026, 0.52);
-    const crossingMaterial = new THREE.MeshStandardMaterial({ color: '#e5e2d6', roughness: 0.88 });
-    const crossingTransforms: THREE.Matrix4[] = [];
-    for (const z of ROAD_LINES) {
-      for (const x of ROAD_LINES) {
-        for (let index = 0; index < 6; index += 1) {
-          const offset = ROAD_WIDTH / 2 + 1.8 + index * 0.8;
-          for (const sign of [-1, 1]) {
-            crossingTransforms.push(
-              new THREE.Matrix4().makeTranslation(x, 0.025, z + sign * offset),
-            );
-            crossingTransforms.push(
-              new THREE.Matrix4()
-                .makeRotationY(Math.PI / 2)
-                .setPosition(x + sign * offset, 0.025, z),
-            );
-          }
+    const dashes: THREE.BufferGeometry[] = [];
+    const markingMaterial = new THREE.MeshStandardMaterial({ color: '#e4d7ac', roughness: 0.84 });
+    for (const road of this.roads) {
+      if (road.width < 8 || !WALKABLE_ROADS.has(road.kind)) continue;
+      const path = this.getRoadPath(road);
+      for (let index = 0; index < path.length - 1; index += 1) {
+        const start = path[index];
+        const end = path[index + 1];
+        const segmentLength = start.distanceTo(end);
+        if (segmentLength < 2) continue;
+        const direction = end.clone().sub(start).normalize();
+        for (let distance = 4; distance < segmentLength; distance += 13) {
+          const dashStart = start.clone().addScaledVector(direction, distance);
+          const dashEnd = start.clone().addScaledVector(direction, Math.min(distance + 4, segmentLength));
+          dashes.push(this.createRibbon([dashStart, dashEnd], 0.14, 0, 0.08));
         }
       }
     }
-    this.addInstanced(this.root, crossingGeometry, crossingMaterial, crossingTransforms);
+    this.addMergedGeometry(dashes, markingMaterial, 'road-lane-markings');
   }
 
   private buildBuildings(): void {
-    const plasterGeometries: THREE.BufferGeometry[] = [];
-    const brickGeometries: THREE.BufferGeometry[] = [];
-    const flatRoofTransforms: THREE.Matrix4[] = [];
-    const houseRoofTransforms: THREE.Matrix4[] = [];
-    const roofTankTransforms: THREE.Matrix4[] = [];
-    const windowFrameTransforms: THREE.Matrix4[] = [];
-    const windowGlassTransforms: THREE.Matrix4[] = [];
-    const doorTransforms: THREE.Matrix4[] = [];
-    const awningTransforms: THREE.Matrix4[] = [];
-    let buildingIndex = 0;
+    const apartmentKit = this.assets.glbModels.apartmentFacade;
+    if (!apartmentKit) {
+      throw new Error('The bundled CC0 modular apartment model is required to build the city.');
+    }
 
-    for (let blockX = 0; blockX < BLOCK_COUNT; blockX += 1) {
-      for (let blockZ = 0; blockZ < BLOCK_COUNT; blockZ += 1) {
-        const west = ROAD_LINES[blockX];
-        const east = ROAD_LINES[blockX + 1];
-        const north = ROAD_LINES[blockZ];
-        const south = ROAD_LINES[blockZ + 1];
-        const centerX = (west + east) / 2;
-        const centerZ = (north + south) / 2;
-        this.pedestrianRoutes.push([
-          new THREE.Vector3(west + SIDEWALK_OFFSET, 0, north + SIDEWALK_OFFSET),
-          new THREE.Vector3(east - SIDEWALK_OFFSET, 0, north + SIDEWALK_OFFSET),
-          new THREE.Vector3(east - SIDEWALK_OFFSET, 0, south - SIDEWALK_OFFSET),
-          new THREE.Vector3(west + SIDEWALK_OFFSET, 0, south - SIDEWALK_OFFSET),
-        ]);
-
-        const lots: Array<{
-          x: number;
-          z: number;
-          side: 'west' | 'east' | 'north' | 'south';
-          width: number;
-          depth: number;
-        }> = [
-          { x: west + 24, z: centerZ, side: 'west', width: 18, depth: 24 },
-          { x: east - 24, z: centerZ, side: 'east', width: 18, depth: 24 },
-          { x: centerX, z: north + 24, side: 'north', width: 24, depth: 18 },
-          { x: centerX, z: south - 24, side: 'south', width: 24, depth: 18 },
-        ];
-
-        for (const lot of lots) {
-          const kind = buildingIndex % 9 === 0
-            ? 'house'
-            : buildingIndex % 4 === 0
-              ? 'shop'
-              : 'tower';
-          const height = kind === 'house'
-            ? 7 + (buildingIndex % 3) * 0.6
-            : kind === 'shop'
-              ? 9 + (buildingIndex % 4) * 1.4
-              : 18 + (buildingIndex % 8) * 4.5;
-          const roofHeight = kind === 'house' ? 3.2 : 0.55;
-          const width = lot.width + (buildingIndex % 3) * 1.3;
-          const depth = lot.depth + (buildingIndex % 2) * 1.6;
-          const name = this.buildingNames[buildingIndex % this.buildingNames.length];
-          const geometry = new THREE.BoxGeometry(width, height, depth);
-          this.tileBoxUv(geometry, 4.2);
-          geometry.translate(lot.x, height / 2, lot.z);
-          (buildingIndex % 3 === 0 ? brickGeometries : plasterGeometries).push(geometry);
-
-          if (kind === 'house') {
-            houseRoofTransforms.push(
-              new THREE.Matrix4().compose(
-                new THREE.Vector3(lot.x, height + roofHeight / 2, lot.z),
-                new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 4),
-                new THREE.Vector3(width / Math.SQRT2, roofHeight, depth / Math.SQRT2),
-              ),
-            );
-          } else {
-            flatRoofTransforms.push(
-              new THREE.Matrix4().compose(
-                new THREE.Vector3(lot.x, height + 0.2, lot.z),
-                new THREE.Quaternion(),
-                new THREE.Vector3(width + 0.75, 0.4, depth + 0.75),
-              ),
-            );
-          }
-          if (kind === 'tower') {
-            roofTankTransforms.push(
-              new THREE.Matrix4().compose(
-                new THREE.Vector3(lot.x + width * 0.24, height + 1.7, lot.z - depth * 0.18),
-                new THREE.Quaternion(),
-                new THREE.Vector3(1, 3.2, 1),
-              ),
-            );
-          }
-
-          const sideSigns = {
-            west: { x: -1, z: 0, yaw: -Math.PI / 2 },
-            east: { x: 1, z: 0, yaw: Math.PI / 2 },
-            north: { x: 0, z: -1, yaw: Math.PI },
-            south: { x: 0, z: 1, yaw: 0 },
-          }[lot.side];
-          const halfSide = lot.side === 'west' || lot.side === 'east' ? width / 2 : depth / 2;
-          const doorPosition = new THREE.Vector3(
-            lot.x + sideSigns.x * (halfSide + 1.45),
-            1.08,
-            lot.z + sideSigns.z * (halfSide + 1.45),
-          );
-          doorTransforms.push(
-            new THREE.Matrix4().compose(
-              doorPosition,
-              new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), sideSigns.yaw),
-              new THREE.Vector3(1.05, 2.16, 1),
-            ),
-          );
-          this.colliders.push(new THREE.Box3(
-            new THREE.Vector3(lot.x - width / 2 - 0.45, 0, lot.z - depth / 2 - 0.45),
-            new THREE.Vector3(lot.x + width / 2 + 0.45, height + roofHeight, lot.z + depth / 2 + 0.45),
-          ));
-          this.doors.push({
-            name,
-            position: new THREE.Vector3(
-              lot.x + sideSigns.x * (halfSide + 1.7),
-              0,
-              lot.z + sideSigns.z * (halfSide + 1.7),
-            ),
-          });
-
-          const floorHeight = 3.1;
-          for (let windowY = 2.25; windowY < height - 1.25; windowY += floorHeight) {
-            this.addFacadeWindows(
-              lot.x,
-              lot.z,
-              width,
-              depth,
-              windowY,
-              windowFrameTransforms,
-              windowGlassTransforms,
-            );
-          }
-          if (kind === 'shop') {
-            const awningPosition = doorPosition.clone();
-            awningPosition.y = 2.7;
-            awningPosition.add(new THREE.Vector3(sideSigns.x * 0.48, 0, sideSigns.z * 0.48));
-            awningTransforms.push(
-              new THREE.Matrix4().compose(
-                awningPosition,
-                new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), sideSigns.yaw),
-                new THREE.Vector3(4.2, 0.42, 0.95),
-              ),
-            );
-          }
-          buildingIndex += 1;
+    const facadeNames = ['wall_door_centered_large_01', 'door_window_small_09'];
+    const simplifier = new SimplifyModifier();
+    const facades = facadeNames.map((name) => {
+      const model = apartmentKit.getObjectByName(name);
+      if (!model) throw new Error(`Missing CC0 city facade module: ${name}.`);
+      model.updateWorldMatrix(true, false);
+      const renderModel = model.clone(true);
+      renderModel.matrix.copy(model.matrixWorld);
+      renderModel.matrixAutoUpdate = false;
+      renderModel.traverse((object) => {
+        if (!(object instanceof THREE.Mesh)) return;
+        const sourceVertexCount = object.geometry.getAttribute('position')?.count ?? 0;
+        const targetVertexCount = sourceVertexCount > FACADE_MAX_SOURCE_VERTICES
+          ? FACADE_HIGH_DETAIL_VERTEX_TARGET
+          : FACADE_LOW_DETAIL_VERTEX_TARGET;
+        if (sourceVertexCount <= targetVertexCount) return;
+        const simplifiedGeometry = simplifier.modify(object.geometry, sourceVertexCount - targetVertexCount);
+        if (simplifiedGeometry.getAttribute('position').count < 3 || !simplifiedGeometry.index?.count) {
+          simplifiedGeometry.dispose();
+          console.warn(`Keeping original geometry for city facade module ${name}; simplification produced no usable faces.`);
+          return;
         }
+        object.geometry = simplifiedGeometry;
+      });
+      renderModel.updateMatrixWorld(true);
+      const size = new THREE.Box3().setFromObject(renderModel).getSize(new THREE.Vector3());
+      if (size.x <= 0 || size.y <= 0 || size.z <= 0) {
+        throw new Error(`Invalid dimensions for CC0 city facade module: ${name}.`);
+      }
+      return { model: renderModel, size };
+    });
+    const chunks = new Map<string, Map<THREE.Object3D, THREE.Matrix4[]>>();
+    this.assets.cityMap.buildings.forEach((building, buildingIndex) => {
+      const points = building.points.slice(0, -1).map(([x, z]) => new THREE.Vector3(x, 0, z));
+      if (points.length < 3) return;
+      const center = points.reduce(
+        (sum, point) => sum.add(point),
+        new THREE.Vector3(),
+      ).multiplyScalar(1 / points.length);
+      const chunkKey = `${Math.floor(center.x / BUILDING_CHUNK_SIZE)},${Math.floor(center.z / BUILDING_CHUNK_SIZE)}`;
+      let facadeTransforms = chunks.get(chunkKey);
+      if (!facadeTransforms) {
+        facadeTransforms = new Map<THREE.Object3D, THREE.Matrix4[]>(
+          facades.map(({ model }) => [model, []]),
+        );
+        chunks.set(chunkKey, facadeTransforms);
+        const group = new THREE.Group();
+        group.name = `building-stream-chunk-${chunkKey}`;
+        this.buildingChunks.set(chunkKey, { group, center: new THREE.Vector3(
+          (Math.floor(center.x / BUILDING_CHUNK_SIZE) + 0.5) * BUILDING_CHUNK_SIZE,
+          0,
+          (Math.floor(center.z / BUILDING_CHUNK_SIZE) + 0.5) * BUILDING_CHUNK_SIZE,
+        ) });
+        this.root.add(group);
+      }
+      const bounds = new THREE.Box3().setFromPoints(points);
+      const kind = building.kind.toLowerCase();
+      const defaultHeight = /house|residential/.test(kind)
+        ? 7
+        : /retail|commercial|office/.test(kind)
+          ? 16
+          : 12;
+      const height = THREE.MathUtils.clamp(
+        building.height > 0
+          ? building.height
+          : building.levels > 0
+            ? building.levels * 3.2
+            : defaultHeight,
+        4,
+        90,
+      );
+      const floorHeight = 3.4;
+      const floors = Math.max(1, Math.ceil(height / floorHeight));
+      const name = this.buildingNames[buildingIndex % this.buildingNames.length];
+      const collider = new THREE.Box3(
+        new THREE.Vector3(bounds.min.x - 0.45, 0, bounds.min.z - 0.45),
+        new THREE.Vector3(bounds.max.x + 0.45, height, bounds.max.z + 0.45),
+      );
+      this.colliders.push(collider);
+      this.indexBuildingCollider(collider);
+
+      let doorEdge = 0;
+      let longestEdge = -1;
+      points.forEach((point, edgeIndex) => {
+        const next = points[(edgeIndex + 1) % points.length];
+        const length = point.distanceTo(next);
+        if (length > longestEdge) {
+          longestEdge = length;
+          doorEdge = edgeIndex;
+        }
+      });
+      const doorStart = points[doorEdge];
+      const doorEnd = points[(doorEdge + 1) % points.length];
+      const doorMidpoint = doorStart.clone().add(doorEnd).multiplyScalar(0.5);
+      const doorDirection = doorEnd.clone().sub(doorStart).normalize();
+      const outward = new THREE.Vector3(doorDirection.z, 0, -doorDirection.x);
+      if (outward.dot(doorMidpoint.clone().sub(center)) < 0) outward.negate();
+      this.doors.push({
+        name,
+        position: doorMidpoint.addScaledVector(outward, 1.8),
+      });
+
+      for (let floor = 0; floor < floors; floor += 1) {
+        points.forEach((start, edgeIndex) => {
+          const end = points[(edgeIndex + 1) % points.length];
+          const edge = end.clone().sub(start);
+          const length = edge.length();
+          if (length < 1.5) return;
+          const yaw = Math.atan2(edge.x, edge.z);
+          const moduleIndex = (buildingIndex + floor + edgeIndex) % facades.length;
+          const facade = facades[moduleIndex];
+          const moduleScaleY = floorHeight / facade.size.y;
+          const moduleWidth = Math.max(facade.size.x * moduleScaleY, 2.4);
+          for (let offset = 0; offset < length; offset += moduleWidth) {
+            const segmentLength = Math.min(moduleWidth, length - offset);
+            const position = start.clone().addScaledVector(edge, (offset + segmentLength / 2) / length);
+            const transforms = facadeTransforms.get(facade.model);
+            if (!transforms) throw new Error('City facade instance list was not initialized.');
+            transforms.push(this.modelPlacement(
+              facade.model,
+              position.x,
+              floor * floorHeight,
+              position.z,
+              yaw,
+              [segmentLength / facade.size.x, moduleScaleY, moduleScaleY],
+            ));
+          }
+        });
+      }
+    });
+    for (const [chunkKey, facadeTransforms] of chunks) {
+      const chunk = this.buildingChunks.get(chunkKey);
+      if (!chunk) throw new Error(`Missing building render chunk ${chunkKey}.`);
+      for (const [template, transforms] of facadeTransforms) {
+        this.addModelInstances(template, transforms, 'cc0-realistic-city-facade', chunk.group);
       }
     }
-    this.pedestrianRoutes.sort((first, second) => {
-      const firstX = (first[0].x + first[2].x) / 2;
-      const firstZ = (first[0].z + first[2].z) / 2;
-      const secondX = (second[0].x + second[2].x) / 2;
-      const secondZ = (second[0].z + second[2].z) / 2;
-      return Math.hypot(firstX, firstZ) - Math.hypot(secondX, secondZ);
-    });
-
-    this.addMergedBuildings(plasterGeometries, this.createPbrMaterial(this.assets.plaster, 0.38));
-    this.addMergedBuildings(brickGeometries, this.createPbrMaterial(this.assets.brick, 0.42));
-
-    const roofMaterial = new THREE.MeshStandardMaterial({
-      color: '#9a6249',
-      roughness: 0.82,
-    });
-    const flatRoofs = this.addInstanced(this.root, new THREE.BoxGeometry(1, 1, 1), roofMaterial, flatRoofTransforms);
-    if (flatRoofs) flatRoofs.name = 'procedural-roof-layer';
-    const houseRoofs = this.addInstanced(
-      this.root,
-      new THREE.ConeGeometry(1, 1, 4),
-      roofMaterial,
-      houseRoofTransforms,
-    );
-    if (houseRoofs) houseRoofs.name = 'procedural-roof-layer';
-    const tanks = this.addInstanced(
-      this.root,
-      new THREE.CylinderGeometry(0.62, 0.72, 1, 10),
-      new THREE.MeshStandardMaterial({ color: '#aeb8b3', roughness: 0.7, metalness: 0.16 }),
-      roofTankTransforms,
-    );
-    if (tanks) tanks.name = 'procedural-roof-layer';
-    const doors = this.addInstanced(
-      this.root,
-      new THREE.BoxGeometry(1, 1, 0.12),
-      new THREE.MeshStandardMaterial({ color: '#50372c', roughness: 0.74 }),
-      doorTransforms,
-    );
-    if (doors) doors.name = 'procedural-door-layer';
-    this.addWindowInstances(windowFrameTransforms, windowGlassTransforms);
-    const awningMaterial = new THREE.MeshStandardMaterial({ color: '#c98255', roughness: 0.76 });
-    const awnings = this.addInstanced(this.root, new THREE.BoxGeometry(1, 1, 1), awningMaterial, awningTransforms);
-    if (awnings) awnings.name = 'procedural-awning-layer';
+    this.updateBuildingStreaming(this.spawn);
   }
 
-  private addFacadeWindows(
-    x: number,
-    z: number,
-    width: number,
-    depth: number,
-    y: number,
-    frames: THREE.Matrix4[],
-    glass: THREE.Matrix4[],
-  ): void {
-    const facade = (center: THREE.Vector3, columns: number, yaw: number): void => {
-      const count = Math.max(1, Math.floor(columns));
-      for (let index = 0; index < count; index += 1) {
-        const offset = (index - (count - 1) / 2) * 3.2;
-        const rotation = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
-        const position = center.clone();
-        if (Math.abs(yaw) === 0 || Math.abs(yaw) === Math.PI) position.x += offset;
-        else position.z += offset;
-        position.y = y;
-        frames.push(
-          new THREE.Matrix4().compose(
-            position,
-            rotation,
-            new THREE.Vector3(1.42, 1.48, 1),
-          ),
-        );
-        const panePosition = position.clone();
-        panePosition.z += yaw === 0 ? 0.085 : yaw === Math.PI ? -0.085 : 0;
-        panePosition.x += yaw === Math.PI / 2 ? 0.085 : yaw === -Math.PI / 2 ? -0.085 : 0;
-        glass.push(
-          new THREE.Matrix4().compose(
-            panePosition,
-            rotation,
-            new THREE.Vector3(1.18, 1.22, 1),
-          ),
-        );
+  private getTreePlacements(): Array<{ x: number; z: number; height: number; tint: THREE.Color }> {
+    const treePositions: Array<{ x: number; z: number; height: number; tint: THREE.Color }> = [];
+    const palette = ['#668653', '#78915c', '#7d8f56', '#587b58'];
+    let treeIndex = 0;
+    for (const road of this.roads) {
+      if (!WALKABLE_ROADS.has(road.kind)) continue;
+      const path = this.getRoadPath(road);
+      let distanceToNextTree = 18;
+      for (let segmentIndex = 0; segmentIndex < path.length - 1; segmentIndex += 1) {
+        const start = path[segmentIndex];
+        const end = path[segmentIndex + 1];
+        const length = start.distanceTo(end);
+        if (Math.abs(start.y - end.y) > 0.05) {
+          distanceToNextTree = 18;
+          continue;
+        }
+        const direction = end.clone().sub(start).normalize();
+        const normal = new THREE.Vector3(-direction.z, 0, direction.x);
+        for (; distanceToNextTree < length; distanceToNextTree += 90) {
+          const point = start.clone().addScaledVector(direction, distanceToNextTree);
+          for (const side of [-1, 1]) {
+            const position = point.clone().addScaledVector(
+              normal,
+              side * (road.width / 2 + SIDEWALK_WIDTH + CURB_WIDTH + 2.6),
+            );
+            if (this.insideBuilding(position.x, position.z)) continue;
+            treePositions.push({
+              x: position.x,
+              z: position.z,
+              height: 6.8 + (treeIndex % 4) * 0.5,
+              tint: new THREE.Color(palette[treeIndex % palette.length]),
+            });
+            treeIndex += 1;
+          }
+        }
+        distanceToNextTree -= length;
       }
-    };
-
-    facade(new THREE.Vector3(x, y, z + depth / 2 + 0.06), Math.floor(width / 3.2), 0);
-    facade(new THREE.Vector3(x, y, z - depth / 2 - 0.06), Math.floor(width / 3.2), Math.PI);
-    facade(new THREE.Vector3(x + width / 2 + 0.06, y, z), Math.floor(depth / 3.2), Math.PI / 2);
-    facade(new THREE.Vector3(x - width / 2 - 0.06, y, z), Math.floor(depth / 3.2), -Math.PI / 2);
-  }
-
-  private addWindowInstances(frames: THREE.Matrix4[], glass: THREE.Matrix4[]): void {
-    const windowFrames = this.addInstanced(
-      this.root,
-      new THREE.BoxGeometry(1, 1, 0.12),
-      new THREE.MeshStandardMaterial({ color: '#8b9694', roughness: 0.48, metalness: 0.38 }),
-      frames,
-    );
-    if (windowFrames) windowFrames.name = 'procedural-window-layer';
-    const glassMesh = this.addInstanced(
-      this.root,
-      new THREE.BoxGeometry(1, 1, 0.08),
-      new THREE.MeshPhysicalMaterial({
-        color: '#91b0b8',
-        roughness: 0.16,
-        metalness: 0.25,
-        clearcoat: 0.92,
-      }),
-      glass,
-    );
-    if (glassMesh) glassMesh.name = 'procedural-window-layer';
-    if (glassMesh) {
-      for (let index = 0; index < glassMesh.count; index += 1) {
-        glassMesh.setColorAt(index, new THREE.Color(index % 5 === 0 ? '#a9bec0' : '#829da5'));
-      }
-      if (glassMesh.instanceColor) glassMesh.instanceColor.needsUpdate = true;
     }
-  }
-
-  private addMergedBuildings(geometries: THREE.BufferGeometry[], material: THREE.Material): void {
-    if (geometries.length === 0) return;
-    const merged = mergeGeometries(geometries, false);
-    geometries.forEach((geometry) => geometry.dispose());
-    if (!merged) throw new Error('Failed to combine city building geometry.');
-    const buildings = new THREE.Mesh(merged, material);
-    buildings.name = 'procedural-building-layer';
-    buildings.castShadow = true;
-    buildings.receiveShadow = true;
-    this.root.add(buildings);
+    return treePositions;
   }
 
   private buildTrees(): void {
-    const treePositions: Array<{ x: number; z: number; height: number; tint: THREE.Color }> = [];
-    for (let blockX = 0; blockX < BLOCK_COUNT; blockX += 1) {
-      for (let blockZ = 0; blockZ < BLOCK_COUNT; blockZ += 1) {
-        if ((blockX + blockZ) % 2 !== 0) continue;
-        const west = ROAD_LINES[blockX];
-        const east = ROAD_LINES[blockX + 1];
-        const north = ROAD_LINES[blockZ];
-        const south = ROAD_LINES[blockZ + 1];
-        const corners = [
-          [west + 28, north + 28],
-          [east - 28, south - 28],
-        ];
-        for (const [x, z] of corners) {
-          treePositions.push({
-            x,
-            z,
-            height: 6.8 + ((blockX * 3 + blockZ * 5) % 4) * 0.5,
-            tint: new THREE.Color(['#668653', '#78915c', '#7d8f56', '#587b58'][(blockX + blockZ) % 4]),
-          });
-        }
-      }
-    }
-
+    const treePositions = this.getTreePlacements();
     const trunkGeometry = new THREE.CylinderGeometry(0.27, 0.48, 1, 7);
     const branchGeometry = new THREE.CylinderGeometry(0.12, 0.24, 1, 6);
     const canopyGeometry = new THREE.IcosahedronGeometry(1, 2);
@@ -602,6 +657,7 @@ export class CityEnvironment {
     });
 
     for (const instances of [trunks, branches, foliage]) {
+      instances.name = 'procedural-tree-layer';
       instances.instanceMatrix.needsUpdate = true;
       if (instances.instanceColor) instances.instanceColor.needsUpdate = true;
       instances.castShadow = true;
@@ -613,44 +669,26 @@ export class CityEnvironment {
   private buildStreetProps(): void {
     const poleTransforms: THREE.Matrix4[] = [];
     const lampTransforms: THREE.Matrix4[] = [];
-    for (let roadIndex = 0; roadIndex < ROAD_LINES.length; roadIndex += 1) {
-      const line = ROAD_LINES[roadIndex];
-      for (let segmentIndex = 0; segmentIndex < BLOCK_COUNT; segmentIndex += 1) {
-        const distance = (ROAD_LINES[segmentIndex] + ROAD_LINES[segmentIndex + 1]) / 2;
-        for (const side of [-1, 1]) {
-          const x = line + side * SIDEWALK_OFFSET;
-          poleTransforms.push(
-            new THREE.Matrix4().compose(
-              new THREE.Vector3(x, 2.6, distance),
-              new THREE.Quaternion(),
-              new THREE.Vector3(0.16, 5.2, 0.16),
-            ),
-          );
-          lampTransforms.push(
-            new THREE.Matrix4().compose(
-              new THREE.Vector3(x + side * 0.75, 5.08, distance),
-              new THREE.Quaternion(),
-              new THREE.Vector3(0.8, 0.13, 0.34),
-            ),
-          );
-          const z = line + side * SIDEWALK_OFFSET;
-          poleTransforms.push(
-            new THREE.Matrix4().compose(
-              new THREE.Vector3(distance, 2.6, z),
-              new THREE.Quaternion(),
-              new THREE.Vector3(0.16, 5.2, 0.16),
-            ),
-          );
-          lampTransforms.push(
-            new THREE.Matrix4().compose(
-              new THREE.Vector3(distance, 5.08, z + side * 0.75),
-              new THREE.Quaternion(),
-              new THREE.Vector3(0.34, 0.13, 0.8),
-            ),
-          );
-        }
-      }
-    }
+    this.getRoadsidePlacements(64).forEach(({ position, yaw }) => {
+      poleTransforms.push(
+        new THREE.Matrix4().compose(
+          new THREE.Vector3(position.x, position.y + 2.6, position.z),
+          new THREE.Quaternion(),
+          new THREE.Vector3(0.16, 5.2, 0.16),
+        ),
+      );
+      lampTransforms.push(
+        new THREE.Matrix4().compose(
+          new THREE.Vector3(
+            position.x + Math.sin(yaw) * 0.75,
+            position.y + 5.08,
+            position.z + Math.cos(yaw) * 0.75,
+          ),
+          new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw),
+          new THREE.Vector3(0.8, 0.13, 0.34),
+        ),
+      );
+    });
     const proceduralPoles = this.addInstanced(
       this.root,
       new THREE.CylinderGeometry(0.12, 0.16, 1, 8),
@@ -670,21 +708,94 @@ export class CityEnvironment {
       lampTransforms,
     );
     if (proceduralLamps) proceduralLamps.name = 'procedural-street-lamp-layer';
-    this.addTrafficLight();
+    const signalPoint = this.nearestTrafficPoint(this.spawn);
+    this.trafficLightPosition.copy(signalPoint);
+    this.addTrafficLight(signalPoint);
   }
 
-  private addTrafficLight(): void {
+  private modelPlacement(
+    template: THREE.Object3D,
+    x: number,
+    y: number,
+    z: number,
+    yaw: number,
+    scale: [number, number, number],
+  ): THREE.Matrix4 {
+    let bounds = this.modelBounds.get(template);
+    if (!bounds) {
+      template.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(template);
+      bounds = {
+        center: box.getCenter(new THREE.Vector3()),
+        minY: box.min.y,
+      };
+      this.modelBounds.set(template, bounds);
+    }
+    const offset = new THREE.Vector3(-bounds.center.x, -bounds.minY, -bounds.center.z);
+    const transform = new THREE.Matrix4().compose(
+      new THREE.Vector3(x, y, z),
+      new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw),
+      new THREE.Vector3(...scale),
+    );
+    return transform.multiply(new THREE.Matrix4().makeTranslation(
+      offset.x,
+      offset.y,
+      offset.z,
+    ));
+  }
+
+  private addModelInstances(
+    template: THREE.Object3D,
+    transforms: THREE.Matrix4[],
+    name: string,
+    target: THREE.Group = this.root,
+  ): void {
+    if (transforms.length === 0) return;
+    template.updateMatrixWorld(true);
+    template.traverse((object) => {
+      if (!(object instanceof THREE.Mesh)) return;
+      const instances = new THREE.InstancedMesh(object.geometry, object.material, transforms.length);
+      instances.name = name;
+      transforms.forEach((transform, index) => {
+        instances.setMatrixAt(index, transform.clone().multiply(object.matrixWorld));
+      });
+      instances.instanceMatrix.needsUpdate = true;
+      instances.computeBoundingSphere();
+      instances.castShadow = false;
+      instances.receiveShadow = true;
+      target.add(instances);
+    });
+  }
+
+  private removeNamedLayers(names: string[]): void {
+    for (const child of [...this.root.children]) {
+      if (!names.includes(child.name)) continue;
+      const geometries = new Set<THREE.BufferGeometry>();
+      const materials = new Set<THREE.Material>();
+      child.traverse((object) => {
+        if (!(object instanceof THREE.Mesh)) return;
+        geometries.add(object.geometry);
+        const meshMaterials = Array.isArray(object.material) ? object.material : [object.material];
+        meshMaterials.forEach((material) => materials.add(material));
+      });
+      child.removeFromParent();
+      geometries.forEach((geometry) => geometry.dispose());
+      materials.forEach((material) => material.dispose());
+    }
+  }
+
+  private addTrafficLight(position: THREE.Vector3): void {
     const pole = new THREE.Mesh(
       new THREE.CylinderGeometry(0.1, 0.12, 4.5, 8),
       new THREE.MeshStandardMaterial({ color: '#505652', roughness: 0.9 }),
     );
-    pole.position.set(SIDEWALK_OFFSET, 2.25, SIDEWALK_OFFSET);
+    pole.position.set(position.x + 3.5, position.y + 2.25, position.z + 3.5);
     this.root.add(pole);
     const housing = new THREE.Mesh(
       new THREE.BoxGeometry(0.42, 1.2, 0.38),
       new THREE.MeshStandardMaterial({ color: '#293130', roughness: 0.85 }),
     );
-    housing.position.set(SIDEWALK_OFFSET, 4.2, SIDEWALK_OFFSET);
+    housing.position.set(position.x + 3.5, position.y + 4.2, position.z + 3.5);
     this.root.add(housing);
     for (let index = 0; index < 3; index += 1) {
       const colors = ['#db574c', '#d2ab56', '#71b987'];
@@ -697,9 +808,273 @@ export class CityEnvironment {
         }),
       );
       signal.name = `traffic-signal-${['red', 'amber', 'green'][index]}`;
-      signal.position.set(SIDEWALK_OFFSET, 4.57 - index * 0.37, SIDEWALK_OFFSET - 0.22);
+      signal.position.set(position.x + 3.5, position.y + 4.57 - index * 0.37, position.z + 3.28);
       this.root.add(signal);
     }
+  }
+
+  private createRoadPath(road: CityMapRoad): THREE.Vector3[] {
+    const sourcePoints = road.points.map(([x, z]) => new THREE.Vector3(x, 0, z));
+    const points: THREE.Vector3[] = [];
+    for (let index = 0; index < sourcePoints.length - 1; index += 1) {
+      const start = sourcePoints[index];
+      const end = sourcePoints[index + 1];
+      const divisions = Math.max(1, Math.ceil(start.distanceTo(end) / 10));
+      for (let step = 0; step < divisions; step += 1) {
+        points.push(start.clone().lerp(end, step / divisions));
+      }
+    }
+    points.push(sourcePoints[sourcePoints.length - 1]);
+    const elevated = road.bridge || road.layer !== 0;
+    if (!elevated) return points;
+    const targetHeight = road.bridge
+      ? Math.max(1, road.layer) * BRIDGE_HEIGHT
+      : road.layer * BRIDGE_HEIGHT;
+    const lengths = [0];
+    for (let index = 1; index < points.length; index += 1) {
+      lengths.push(lengths[index - 1] + points[index].distanceTo(points[index - 1]));
+    }
+    const totalLength = lengths[lengths.length - 1];
+    const rampLength = Math.min(42, totalLength * 0.3);
+    return points.map((point, index) => {
+      if (road.layer < 0 && !road.bridge) {
+        point.y = targetHeight;
+      } else {
+        const distanceToRamp = Math.min(lengths[index], totalLength - lengths[index]);
+        point.y = targetHeight * THREE.MathUtils.clamp(distanceToRamp / Math.max(rampLength, 1), 0, 1);
+      }
+      return point;
+    });
+  }
+
+  private getRoadPath(road: CityMapRoad): THREE.Vector3[] {
+    const path = this.roadPaths.get(road.id);
+    if (!path) throw new Error(`Missing processed OpenStreetMap road ${road.id}.`);
+    return path;
+  }
+
+  private getWalkwayPath(walkway: CityMapWalkway): THREE.Vector3[] {
+    const path = this.walkwayPaths.get(walkway.id);
+    if (!path) throw new Error(`Missing processed OpenStreetMap walkway ${walkway.id}.`);
+    return path;
+  }
+
+  private createWalkwayPath(walkway: CityMapWalkway): THREE.Vector3[] {
+    const height = walkway.bridge
+      ? Math.max(1, walkway.layer) * BRIDGE_HEIGHT
+      : walkway.layer * BRIDGE_HEIGHT;
+    return walkway.points.map(([x, z]) => new THREE.Vector3(x, height, z));
+  }
+
+  private pathLength(points: CityMapPoint[]): number {
+    let length = 0;
+    for (let index = 1; index < points.length; index += 1) {
+      length += Math.hypot(
+        points[index][0] - points[index - 1][0],
+        points[index][1] - points[index - 1][1],
+      );
+    }
+    return length;
+  }
+
+  private createRibbon(
+    points: THREE.Vector3[],
+    width: number,
+    centerOffset: number,
+    yOffset: number,
+  ): THREE.BufferGeometry {
+    const positions: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+    let distance = 0;
+    for (let index = 0; index < points.length; index += 1) {
+      const point = points[index];
+      const previous = points[Math.max(0, index - 1)];
+      const next = points[Math.min(points.length - 1, index + 1)];
+      if (index > 0) distance += point.distanceTo(points[index - 1]);
+      const tangentX = next.x - previous.x;
+      const tangentZ = next.z - previous.z;
+      const tangentLength = Math.max(Math.hypot(tangentX, tangentZ), 0.001);
+      const normalX = -tangentZ / tangentLength;
+      const normalZ = tangentX / tangentLength;
+      const centerX = point.x + normalX * centerOffset;
+      const centerZ = point.z + normalZ * centerOffset;
+      const halfWidth = width / 2;
+      positions.push(
+        centerX - normalX * halfWidth, point.y + yOffset, centerZ - normalZ * halfWidth,
+        centerX + normalX * halfWidth, point.y + yOffset, centerZ + normalZ * halfWidth,
+      );
+      uvs.push(distance / 8, 0, distance / 8, width / 8);
+      if (index < points.length - 1) {
+        const vertex = index * 2;
+        indices.push(vertex, vertex + 1, vertex + 2, vertex + 1, vertex + 3, vertex + 2);
+      }
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geometry.setIndex(indices);
+    geometry.computeVertexNormals();
+    return geometry;
+  }
+
+  private createCurb(points: THREE.Vector3[], roadWidth: number, side: -1 | 1): THREE.BufferGeometry {
+    const positions: number[] = [];
+    const indices: number[] = [];
+    for (let index = 0; index < points.length - 1; index += 1) {
+      const start = points[index];
+      const end = points[index + 1];
+      const dx = end.x - start.x;
+      const dz = end.z - start.z;
+      const length = Math.max(Math.hypot(dx, dz), 0.001);
+      const normalX = -dz / length * side;
+      const normalZ = dx / length * side;
+      const offset = roadWidth / 2;
+      const innerStartX = start.x + normalX * offset;
+      const innerStartZ = start.z + normalZ * offset;
+      const outerStartX = start.x + normalX * (offset + CURB_WIDTH);
+      const outerStartZ = start.z + normalZ * (offset + CURB_WIDTH);
+      const innerEndX = end.x + normalX * offset;
+      const innerEndZ = end.z + normalZ * offset;
+      const outerEndX = end.x + normalX * (offset + CURB_WIDTH);
+      const outerEndZ = end.z + normalZ * (offset + CURB_WIDTH);
+      const base = positions.length / 3;
+      positions.push(
+        innerStartX, start.y + CURB_HEIGHT, innerStartZ,
+        outerStartX, start.y + CURB_HEIGHT, outerStartZ,
+        innerEndX, end.y + CURB_HEIGHT, innerEndZ,
+        outerEndX, end.y + CURB_HEIGHT, outerEndZ,
+        innerStartX, start.y, innerStartZ,
+        innerEndX, end.y, innerEndZ,
+      );
+      if (side > 0) {
+        indices.push(
+          base, base + 1, base + 2, base + 1, base + 3, base + 2,
+          base + 4, base, base + 5, base, base + 2, base + 5,
+        );
+      } else {
+        indices.push(
+          base, base + 2, base + 1, base + 1, base + 2, base + 3,
+          base + 4, base + 5, base, base, base + 5, base + 2,
+        );
+      }
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setIndex(indices);
+    geometry.computeVertexNormals();
+    return geometry;
+  }
+
+  private addMergedGeometry(
+    geometries: THREE.BufferGeometry[],
+    material: THREE.Material,
+    name: string,
+  ): void {
+    if (geometries.length === 0) {
+      material.dispose();
+      return;
+    }
+    const positions: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+    let vertexOffset = 0;
+    for (const geometry of geometries) {
+      const position = geometry.getAttribute('position');
+      const uv = geometry.getAttribute('uv');
+      for (let index = 0; index < position.count; index += 1) {
+        positions.push(position.getX(index), position.getY(index), position.getZ(index));
+        uvs.push(uv ? uv.getX(index) : 0, uv ? uv.getY(index) : 0);
+      }
+      if (geometry.index) {
+        for (const index of geometry.index.array) indices.push(index + vertexOffset);
+      }
+      vertexOffset += position.count;
+      geometry.dispose();
+    }
+    const merged = new THREE.BufferGeometry();
+    merged.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    merged.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    merged.setIndex(indices);
+    merged.computeVertexNormals();
+    const mesh = new THREE.Mesh(merged, material);
+    mesh.name = name;
+    mesh.receiveShadow = true;
+    this.root.add(mesh);
+  }
+
+  private getRoadsidePlacements(spacing: number): Array<{ position: THREE.Vector3; yaw: number }> {
+    const placements: Array<{ position: THREE.Vector3; yaw: number }> = [];
+    for (const road of this.roads) {
+      if (!WALKABLE_ROADS.has(road.kind)) continue;
+      const path = this.getRoadPath(road);
+      let distanceToNextPlacement = spacing / 2;
+      for (let index = 0; index < path.length - 1; index += 1) {
+        const start = path[index];
+        const end = path[index + 1];
+        const direction = end.clone().sub(start);
+        const length = direction.length();
+        if (Math.abs(start.y - end.y) > 0.5) {
+          distanceToNextPlacement = spacing / 2;
+          continue;
+        }
+        direction.normalize();
+        const normal = new THREE.Vector3(-direction.z, 0, direction.x);
+        const yaw = Math.atan2(direction.x, direction.z);
+        for (; distanceToNextPlacement < length; distanceToNextPlacement += spacing) {
+          const center = start.clone().addScaledVector(direction, distanceToNextPlacement);
+          for (const side of [-1, 1]) {
+            const position = center.clone().addScaledVector(
+              normal,
+              side * (road.width / 2 + SIDEWALK_WIDTH / 2 + CURB_WIDTH + 0.4),
+            );
+            position.y += 0.2;
+            placements.push({ position, yaw: yaw + (side < 0 ? Math.PI : 0) });
+          }
+        }
+        distanceToNextPlacement -= length;
+      }
+    }
+    return placements;
+  }
+
+  private nearestTrafficPoint(point: THREE.Vector3): THREE.Vector3 {
+    let nearest = this.spawn.clone();
+    let bestDistance = Number.POSITIVE_INFINITY;
+    for (const road of this.roads) {
+      if (!TRAFFIC_ROADS.has(road.kind)) continue;
+      const path = this.getRoadPath(road);
+      for (let index = 0; index < path.length - 1; index += 1) {
+        const start = path[index];
+        const end = path[index + 1];
+        const dx = end.x - start.x;
+        const dz = end.z - start.z;
+        const lengthSquared = dx * dx + dz * dz;
+        const progress = lengthSquared === 0
+          ? 0
+          : THREE.MathUtils.clamp(((point.x - start.x) * dx + (point.z - start.z) * dz) / lengthSquared, 0, 1);
+        const candidate = start.clone().lerp(end, progress);
+        const distance = Math.hypot(candidate.x - point.x, candidate.z - point.z);
+        if (distance >= bestDistance) continue;
+        nearest = candidate;
+        bestDistance = distance;
+      }
+    }
+    return nearest;
+  }
+
+  private insideBuilding(x: number, z: number): boolean {
+    return this.assets.cityMap.buildings.some((building) => {
+      let inside = false;
+      for (let index = 0, previous = building.points.length - 1; index < building.points.length; previous = index, index += 1) {
+        const [currentX, currentZ] = building.points[index];
+        const [previousX, previousZ] = building.points[previous];
+        const crosses = (currentZ > z) !== (previousZ > z) &&
+          x < ((previousX - currentX) * (z - currentZ)) / (previousZ - currentZ) + currentX;
+        if (crosses) inside = !inside;
+      }
+      return inside;
+    });
   }
 
   private buildInterior(): void {
@@ -760,23 +1135,6 @@ export class CityEnvironment {
     uv.needsUpdate = true;
     geometry.rotateX(-Math.PI / 2);
     return geometry;
-  }
-
-  private tileBoxUv(geometry: THREE.BoxGeometry, tileSize: number): void {
-    const position = geometry.getAttribute('position');
-    const normal = geometry.getAttribute('normal');
-    const uv = geometry.getAttribute('uv');
-    for (let index = 0; index < position.count; index += 1) {
-      const nx = Math.abs(normal.getX(index));
-      const ny = Math.abs(normal.getY(index));
-      const x = position.getX(index);
-      const y = position.getY(index);
-      const z = position.getZ(index);
-      if (ny > 0.5) uv.setXY(index, x / tileSize, z / tileSize);
-      else if (nx > 0.5) uv.setXY(index, z / tileSize, y / tileSize);
-      else uv.setXY(index, x / tileSize, y / tileSize);
-    }
-    uv.needsUpdate = true;
   }
 
   private addInstanced(
